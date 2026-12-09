@@ -192,7 +192,7 @@ void heartbeat_process(lv_obj_t *ym){
         /* MPU6050数据获取 */
         if (isCheckAction){
             isCheckAction = false;
-            act_info = mpu.getAction();
+            act_info = mpu.getAction(ImuPitchMode::Directional);
         }
         accXinc = 0;
         accYinc = 0;

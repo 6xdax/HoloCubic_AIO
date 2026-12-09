@@ -57,6 +57,7 @@ struct APP_OBJ
     void (*message_handle)(const char *from, const char *to,
                            APP_MESSAGE_TYPE type, void *message,
                            void *ext_info);
+    bool uses_directional_pitch;
 };
 
 #endif

@@ -5,7 +5,6 @@
 #include <MPU6050.h>
 #include "lv_port_indev.h"
 #include <list>
-#define ACTION_HISTORY_BUF_LEN 5
 
 extern int32_t encoder_diff;
 extern lv_indev_state_t encoder_state;
@@ -22,6 +21,13 @@ enum ACTIVE_TYPE
     GO_FORWORD,
     SHAKE,
     UNKNOWN
+};
+
+enum class ImuPitchMode
+{
+    Navigation,
+    Submenu,
+    Directional
 };
 
 // 方向类型
@@ -65,13 +71,11 @@ private:
     int flag;
     long last_update_time;
     uint8_t order; // 表示方位，x与y是否对换
+    ACTIVE_TYPE latched_pitch = UNKNOWN;
+    uint8_t down_samples = 0;
 
 public:
     ImuAction action_info;
-    // 用来储存历史动作
-    // std::list<ACTIVE_TYPE> act_info_history;
-    ACTIVE_TYPE act_info_history[ACTION_HISTORY_BUF_LEN];
-    int act_info_history_ind; // 标志储存的位置
 
 public:
     IMU();
@@ -79,7 +83,7 @@ public:
               SysMpuConfig *mpu_cfg);
     void setOrder(uint8_t order); // 设置方向
     bool Encoder_GetIsPush(void); // 适配Peak的编码器中键 开关机使用
-    ImuAction *getAction(void); // 获取动作
+    ImuAction *getAction(ImuPitchMode pitch_mode = ImuPitchMode::Navigation);
     void getVirtureMotion6(ImuAction *action_info);
 };
 

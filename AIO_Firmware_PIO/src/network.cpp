@@ -58,9 +58,7 @@ boolean Network::start_conn_wifi(const char *ssid, const char *password)
     
     Serial.println("");
     Serial.print(F("Connecting: "));
-    Serial.print(ssid);
-    Serial.print(F(" @ "));
-    Serial.println(password);
+    Serial.println(ssid);
 
     // 设置为STA模式并连接WIFI
     WiFi.enableSTA(true);

@@ -122,6 +122,12 @@ B站功能操作演示视频链接 https://www.bilibili.com/video/BV1wS4y1R7YF/
 3. 本投屏上位机使用的是[大大怪](https://gitee.com/superddg123/esp32-TFT/tree/master)的上位机，如果画面卡顿可以降低画质来提升帧数。
 4. `WebServer`的网页端可以进行附加功能的设置。
 
+##### 浏览器观看小屏画面
+
+通过 Web Server 配置 HoloCubic 的 2.4 GHz Wi-Fi，然后回到主菜单或打开 Aquarium。电脑连接同一局域网后，在浏览器打开 `http://holocubic.local:8082/`。也可以在串口监视器查看 `Screen mirror` 输出，用设备 IP 地址和端口 `8082` 访问。
+
+镜像页支持主菜单和 Aquarium。进入其他应用时网页会等待，回到主菜单或鱼缸后自动继续。
+
 ##### 天气、时钟（Weather）
 一共有两款天气时钟APP
 ###### 新版 weather

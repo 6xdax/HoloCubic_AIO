@@ -187,6 +187,9 @@ void setup()
 #if APP_LHLXW_USE
     app_controller->app_install(&LHLXW_app);
 #endif
+#if APP_AQUARIUM_USE
+    app_controller->app_install(&aquarium_app);
+#endif
     // 自启动APP
     app_controller->app_auto_start();
 
@@ -213,7 +216,7 @@ void setup()
     set_rgb_and_run(&rgb_setting, RUN_MODE_TASK);
 
     // 先初始化一次动作数据 防空指针
-    act_info = mpu.getAction();
+    act_info = &mpu.action_info;
     // 定义一个mpu6050的动作检测定时器
     xTimerAction = xTimerCreate("Action Check",
                                 200 / portTICK_PERIOD_MS,
@@ -242,7 +245,10 @@ void loop()
     if (isCheckAction)
     {
         isCheckAction = false;
-        act_info = mpu.getAction();
+        const ImuPitchMode pitch_mode = app_controller->usesDirectionalPitch()
+                                            ? ImuPitchMode::Directional
+                                            : ImuPitchMode::Navigation;
+        act_info = mpu.getAction(pitch_mode);
     }
     app_controller->main_process(act_info); // 运行当前进程
     // Serial.println(ambLight.getLux() / 50.0);

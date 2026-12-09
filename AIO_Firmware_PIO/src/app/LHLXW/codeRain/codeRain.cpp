@@ -34,7 +34,7 @@ void codeRain_process(lv_obj_t * ym){
     /* MPU6050数据获取 */
     if (isCheckAction){
         isCheckAction = false;
-        act_info = mpu.getAction();
+        act_info = mpu.getAction(ImuPitchMode::Submenu);
     }
 
     /* MPU6050动作响应 */

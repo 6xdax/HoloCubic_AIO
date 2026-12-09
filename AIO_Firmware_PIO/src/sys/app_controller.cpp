@@ -1,5 +1,6 @@
 #include "app_controller.h"
 #include "app_controller_gui.h"
+#include "driver/screen_mirror.h"
 #include "common.h"
 #include "interface.h"
 #include "Arduino.h"
@@ -135,6 +136,11 @@ int AppController::app_auto_start()
     return 0;
 }
 
+bool AppController::usesDirectionalPitch() const
+{
+    return app_exit_flag && appList[cur_app_index]->uses_directional_pitch;
+}
+
 int AppController::main_process(ImuAction *act_info)
 {
     if (ACTIVE_TYPE::UNKNOWN != act_info->active)
@@ -151,6 +157,20 @@ int AppController::main_process(ImuAction *act_info)
     }
 
     // wifi自动关闭(在节能模式下)
+    if (screen_mirror_screen_is_supported() && sys_cfg.ssid_0.length() != 0)
+    {
+        if (WiFi.status() == WL_CONNECTED)
+        {
+            wifi_event(APP_MESSAGE_WIFI_ALIVE);
+            screen_mirror_start();
+        }
+        else if (!m_wifi_status || GET_SYS_MILLIS() - m_preWifiReqMillis >= pdMS_TO_TICKS(15000))
+        {
+            g_network.start_conn_wifi(sys_cfg.ssid_0.c_str(), sys_cfg.password_0.c_str());
+            wifi_event(APP_MESSAGE_WIFI_ALIVE);
+        }
+    }
+
     if (0 == sys_cfg.power_mode && true == m_wifi_status && doDelayMillisTime(WIFI_LIFE_CYCLE, &m_preWifiReqMillis, false))
     {
         send_to(CTRL_NAME, CTRL_NAME, APP_MESSAGE_WIFI_DISCONN, 0, NULL);

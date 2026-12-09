@@ -214,4 +214,4 @@ static void game_2048_message_handle(const char *from, const char *to,
 
 APP_OBJ game_2048_app = {G2048_APP_NAME, &app_game_2048, "",
                          game_2048_init, game_2048_process, game_2048_background_task,
-                         game_2048_exit_callback, game_2048_message_handle};
+                         game_2048_exit_callback, game_2048_message_handle, true};

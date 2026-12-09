@@ -53,7 +53,7 @@ static void LHLXW_process(AppController *sys,const ImuAction *action){
         /* MPU6050数据获取 */
         if (isCheckAction){
             isCheckAction = false;
-            act_info = mpu.getAction();
+            act_info = mpu.getAction(ImuPitchMode::Submenu);
         }
 
         /* MPU6050动作响应 */

@@ -41,6 +41,11 @@
 #include "app/game_2048/game_2048.h"
 #endif
 
+#define APP_AQUARIUM_USE 1
+#if APP_AQUARIUM_USE
+#include "app/aquarium/aquarium.h"
+#endif
+
 // 心跳APP
 #define APP_HEARTBEAT_USE 1
 #if APP_HEARTBEAT_USE

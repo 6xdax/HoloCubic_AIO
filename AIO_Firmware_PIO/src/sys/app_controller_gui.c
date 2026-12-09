@@ -1,4 +1,5 @@
 #include "app_controller_gui.h"
+#include "driver/screen_mirror.h"
 // #include "lvgl.h"
 
 // 必须定义为全局或者静态
@@ -22,9 +23,13 @@ void app_control_gui_init(void)
         lv_obj_clean(app_scr);
         app_scr = NULL;
     }
+    pre_app_image = NULL;
+    pre_app_name = NULL;
+    pre_img_path = NULL;
 
     lv_style_init(&default_style);
     lv_style_set_bg_color(&default_style, lv_color_hex(0x000000));
+    lv_style_set_bg_opa(&default_style, LV_OPA_COVER);
     lv_style_set_radius(&default_style, 0); // 设置控件圆角半径
     // 设置边框宽度
     lv_style_set_border_width(&default_style, 0);
@@ -36,6 +41,7 @@ void app_control_gui_init(void)
 
     // APP图标页
     app_scr = lv_obj_create(NULL);
+    screen_mirror_set_menu(app_scr);
     lv_obj_add_style(app_scr, &default_style, LV_STATE_DEFAULT);
     // 设置不显示滚动条
     lv_obj_set_style_bg_opa(app_scr, LV_OPA_0,
@@ -63,28 +69,33 @@ void app_control_gui_release(void)
 
 void display_app_scr_init(const void *src_img_path, const char *app_name)
 {
-    lv_obj_t *act_obj = lv_scr_act(); // 获取当前活动页
-    if (act_obj == app_scr)
+    lv_obj_t *act_obj = lv_scr_act();
+    if (act_obj != NULL && act_obj != app_scr)
     {
-        // 防止一些不适用lvgl的APP退出 造成画面在无其他动作情况下无法绘制更新
-        lv_scr_load_anim(app_scr, LV_SCR_LOAD_ANIM_NONE, 300, 300, false);
-        return;
+        lv_obj_clean(act_obj);
     }
 
-    lv_obj_clean(act_obj); // 清空此前页面
-    pre_app_image = lv_img_create(app_scr);
-    pre_img_path = src_img_path; // 保存历史
+    if (pre_app_image == NULL)
+    {
+        pre_app_image = lv_img_create(app_scr);
+    }
+    if (pre_app_name == NULL)
+    {
+        pre_app_name = lv_label_create(app_scr);
+        lv_obj_add_style(pre_app_name, &app_name_style, LV_STATE_DEFAULT);
+    }
+
+    pre_img_path = src_img_path;
     lv_img_set_src(pre_app_image, src_img_path);
     lv_obj_align(pre_app_image, LV_ALIGN_CENTER, 0, -20);
-
-    // 添加APP的名字
-    pre_app_name = lv_label_create(app_scr);
-    lv_obj_add_style(pre_app_name, &app_name_style, LV_STATE_DEFAULT);
-    // lv_label_set_recolor(pre_app_name, true); //先得使能文本重绘色功能
     lv_label_set_text(pre_app_name, app_name);
     lv_obj_align_to(pre_app_name, pre_app_image, LV_ALIGN_OUT_BOTTOM_MID, 0, 10);
 
-    lv_scr_load_anim(app_scr, LV_SCR_LOAD_ANIM_NONE, 300, 300, false);
+    if (act_obj != app_scr)
+    {
+        lv_scr_load(app_scr);
+    }
+    lv_obj_invalidate(app_scr);
 }
 
 void app_control_display_scr(const void *src_img, const char *app_name, lv_scr_load_anim_t anim_type, bool force)

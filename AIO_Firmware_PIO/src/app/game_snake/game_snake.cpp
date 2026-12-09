@@ -165,4 +165,4 @@ static void game_snake_message_handle(const char *from, const char *to,
 
 APP_OBJ game_snake_app = {GAME_APP_NAME, &app_game_snake, "",
                           game_snake_init, game_snake_process, game_snake_background_task,
-                          game_snake_exit_callback, game_snake_message_handle};
+                          game_snake_exit_callback, game_snake_message_handle, true};

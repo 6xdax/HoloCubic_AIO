@@ -11,13 +11,6 @@ IMU::IMU()
     action_info.isValid = false;
     action_info.active = ACTIVE_TYPE::UNKNOWN;
     action_info.long_time = true;
-    // 初始化数据
-    for (int pos = 0; pos < ACTION_HISTORY_BUF_LEN; ++pos)
-    {
-        // act_info_history.push_back(UNKNOWN);
-        act_info_history[pos] = UNKNOWN;
-    }
-    act_info_history_ind = ACTION_HISTORY_BUF_LEN - 1;
     this->order = 0; // 表示方位
 }
 
@@ -86,97 +79,85 @@ bool IMU::Encoder_GetIsPush(void)
 #endif
 }
 
-ImuAction *IMU::getAction(void)
+ImuAction *IMU::getAction(ImuPitchMode pitch_mode)
 {
-    // 基本方法: 通过对近来的动作数据简单的分析，确定出动作的类型
-    ImuAction tmp_info;
-    getVirtureMotion6(&tmp_info);
-
-    // Serial.printf("gx = %d\tgy = %d\tgz = %d", tmp_info.v_gx, tmp_info.v_gy, tmp_info.v_gz);
-    // Serial.printf("\tax = %d\tay = %d\taz = %d\n", tmp_info.v_ax, tmp_info.v_ay, tmp_info.v_az);
-
-    tmp_info.active = ACTIVE_TYPE::UNKNOWN;
-
-    // 原先判断的只是加速度，现在要加上陀螺仪
-    if (ACTIVE_TYPE::UNKNOWN == tmp_info.active)
+    if (action_info.isValid)
     {
-        if (tmp_info.v_ay > 4000)
-        {
-            tmp_info.active = ACTIVE_TYPE::TURN_LEFT;
-        }
-        else if (tmp_info.v_ay < -4000)
-        {
-            tmp_info.active = ACTIVE_TYPE::TURN_RIGHT;
-        }
-        else if (tmp_info.v_ay > 1000 || tmp_info.v_ay < -1000)
-        {
-            // 震动检测
-            tmp_info.active = ACTIVE_TYPE::SHAKE;
-        }
+        return &action_info;
     }
 
-    if (ACTIVE_TYPE::UNKNOWN == tmp_info.active)
+    constexpr int tilt_threshold = 4000;
+    constexpr int pitch_release_threshold = 2500;
+    constexpr int shake_threshold = 1000;
+    constexpr uint8_t return_hold_samples = 3;
+
+    getVirtureMotion6(&action_info);
+    const int pitch = abs(action_info.v_ax);
+    const int roll = abs(action_info.v_ay);
+    if (pitch <= pitch_release_threshold)
     {
-        if (tmp_info.v_ax > 5000)
-        {
-            tmp_info.active = ACTIVE_TYPE::UP;
-        }
-        else if (tmp_info.v_ax < -5000)
-        {
-            tmp_info.active = ACTIVE_TYPE::DOWN;
-        }
-        else if (action_info.v_ax > 1000 || action_info.v_ax < -1000)
-        {
-            // 震动检测
-            tmp_info.active = ACTIVE_TYPE::SHAKE;
-        }
+        latched_pitch = UNKNOWN;
     }
 
-    // 储存当前检测的动作数据到动作缓冲区中
-    act_info_history_ind = (act_info_history_ind + 1) % ACTION_HISTORY_BUF_LEN;
-    int index = act_info_history_ind;
-    act_info_history[index] = tmp_info.active;
-
-    // 本次流程的动作识别
-    if (!action_info.isValid)
+    ACTIVE_TYPE action = UNKNOWN;
+    if (pitch > tilt_threshold && pitch >= roll)
     {
-        bool isHoldDown = false; // 长按的标志位
-        // 本次流程的动作识别
-        int second = (index + ACTION_HISTORY_BUF_LEN - 1) % ACTION_HISTORY_BUF_LEN;
-        int third = (index + ACTION_HISTORY_BUF_LEN - 2) % ACTION_HISTORY_BUF_LEN;
-        // 先识别"短按" （注：不要写成else if）
-        if (ACTIVE_TYPE::UNKNOWN != tmp_info.active)
+        const ACTIVE_TYPE direction = action_info.v_ax > 0 ? UP : DOWN;
+        if (direction != latched_pitch)
         {
-            action_info.isValid = 1;
-            action_info.active = tmp_info.active;
-        }
-        // 识别"长按","长按"相对"短按"高级（所以键值升级放在短按之后）
-        if (act_info_history[index] == act_info_history[second] && act_info_history[second] == act_info_history[third])
-        {
-            // 目前只识别前后的长按
-            if (ACTIVE_TYPE::UP == tmp_info.active)
+            action = direction;
+            if (direction == DOWN)
             {
-                isHoldDown = true;
-                action_info.isValid = 1;
-                action_info.active = ACTIVE_TYPE::GO_FORWORD;
+                if (pitch_mode != ImuPitchMode::Directional || ++down_samples >= return_hold_samples)
+                {
+                    action = RETURN;
+                    latched_pitch = DOWN;
+                }
             }
-            else if (ACTIVE_TYPE::DOWN == tmp_info.active)
+            else if (pitch_mode != ImuPitchMode::Directional)
             {
-                isHoldDown = true;
-                action_info.isValid = 1;
-                action_info.active = ACTIVE_TYPE::RETURN;
-            }
-            // 如需左右的长按可在此处添加"else if"的逻辑
-
-            if (isHoldDown)
-            {
-                // 本次识别为长按，则手动清除识别过的历史数据 避免对下次动作识别的影响
-                act_info_history[second] = ACTIVE_TYPE::UNKNOWN;
-                act_info_history[third] = ACTIVE_TYPE::UNKNOWN;
+                action = pitch_mode == ImuPitchMode::Submenu ? UP : GO_FORWORD;
+                latched_pitch = UP;
             }
         }
     }
+    else if (roll > tilt_threshold)
+    {
+        action = action_info.v_ay > 0 ? TURN_LEFT : TURN_RIGHT;
+    }
+    else if (pitch > shake_threshold || roll > shake_threshold)
+    {
+        action = SHAKE;
+    }
 
+    if (action != DOWN)
+    {
+        down_samples = 0;
+    }
+
+    action_info.active = action;
+    action_info.isValid = action != UNKNOWN;
+    switch (action)
+    {
+    case GO_FORWORD:
+    case UP:
+        rgb_flash(0, 255, 0);
+        break;
+    case RETURN:
+        rgb_flash(255, 96, 0);
+        break;
+    case TURN_LEFT:
+        rgb_flash(0, 96, 255);
+        break;
+    case TURN_RIGHT:
+        rgb_flash(170, 0, 255);
+        break;
+    case DOWN:
+        rgb_flash(255, 0, 0);
+        break;
+    default:
+        break;
+    }
     return &action_info;
 }
 

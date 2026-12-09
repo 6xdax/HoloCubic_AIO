@@ -1,4 +1,5 @@
 #include "display.h"
+#include "screen_mirror.h"
 #include "network.h"
 #include "lv_port_indev.h"
 #include "lv_demo_encoder.h"
@@ -15,6 +16,7 @@ void my_disp_flush(lv_disp_drv_t *disp, const lv_area_t *area, lv_color_t *color
     uint32_t w = (area->x2 - area->x1 + 1);
     uint32_t h = (area->y2 - area->y1 + 1);
 
+    screen_mirror_copy_pixels(area, color_p);
     tft->setAddrWindow(area->x1, area->y1, w, h);
     tft->startWrite();
     // tft->writePixels(&color_p->full, w * h);
@@ -65,7 +67,10 @@ void Display::init(uint8_t rotation, uint8_t backLight)
 
 void Display::routine()
 {
-    AIO_LVGL_OPERATE_LOCK(lv_timer_handler();)
+    AIO_LVGL_OPERATE_LOCK(
+        lv_timer_handler();
+        screen_mirror_capture_if_requested();
+    )
 }
 
 void Display::setBackLight(float duty)

@@ -138,17 +138,34 @@ void led_timerHandler(TimerHandle_t xTimer)
 
 void led_taskHandler(void *parameter)
 {
-    int *ms = (int *)parameter; // 控制时间
+    const int *ms = (int *)parameter;
+    TickType_t wait_ticks = 0;
+    constexpr unsigned int feedback_duration_ms = 300;
+    constexpr uint8_t feedback_brightness = 48;
+
     for (;;)
     {
-        onceChange();
-        vTaskDelay(*ms);
+        uint32_t color;
+        if (xTaskNotifyWait(0, 0, &color, wait_ticks) == pdTRUE)
+        {
+            FastLED.setBrightness(feedback_brightness);
+            rgb.setRGB((color >> 16) & 0xff, (color >> 8) & 0xff, color & 0xff);
+            wait_ticks = pdMS_TO_TICKS(feedback_duration_ms);
+        }
+        else
+        {
+            onceChange();
+            wait_ticks = pdMS_TO_TICKS(*ms);
+        }
+    }
+}
 
-        // if (pdTRUE == xSemaphoreTake(lvgl_mutex, portMAX_DELAY))
-        // {
-        //     lv_task_handler();
-        //     xSemaphoreGive(lvgl_mutex);
-        // }
+void rgb_flash(uint8_t red, uint8_t green, uint8_t blue)
+{
+    if (handleLed != NULL)
+    {
+        const uint32_t color = (uint32_t(red) << 16) | (uint32_t(green) << 8) | blue;
+        xTaskNotify(handleLed, color, eSetValueWithOverwrite);
     }
 }
 
