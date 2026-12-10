@@ -120,7 +120,9 @@ B站功能操作演示视频链接 https://www.bilibili.com/video/BV1wS4y1R7YF/
 
 AIO 主菜单里的 **Aquarium** 是像素鱼缸，**Realistic** 是写实鱼缸。切换到对应图标后前倾进入，选鱼窗口关闭时，后倾返回主菜单。两个鱼缸独立保存进度。
 
-30 秒演示包含写实礁景、蟹爬礁石、倾斜选鱼和像素鱼缸喂食。画面由 AIO 固件离屏运行录制，手势由模拟输入触发。 [观看演示视频（MP4）](Docs/media/aquarium-demo.mp4)
+30 秒演示包含写实礁景、蟹爬礁石、倾斜选鱼和像素鱼缸喂食。画面由 AIO 固件离屏运行录制，手势由模拟输入触发。
+
+https://github.com/user-attachments/assets/d80bdcfe-1896-46d4-8248-6e3e5755dff3
 
 主菜单和鱼缸的 RGB 平时熄灭，倾斜触发操作或摇动喂食成功时短亮。
 
