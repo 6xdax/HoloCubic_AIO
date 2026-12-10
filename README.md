@@ -116,6 +116,33 @@ B站功能操作演示视频链接 https://www.bilibili.com/video/BV1wS4y1R7YF/
 4. 默认功率下，无任何动作90s后进入低功耗模式，120s后进入二级低功耗模式，具体表现为播放画面帧数下降。
 5. `WebServer`的网页端可以进行附加功能的设置。
 
+##### 赛博鱼缸（Aquarium 和 Realistic）
+
+AIO 主菜单里的 **Aquarium** 是像素鱼缸，**Realistic** 是写实鱼缸。切换到对应图标后前倾进入，后倾退出到主菜单。选鱼窗口打开时，第一次后倾关闭窗口，扶正再后倾可退出。两个鱼缸独立保存进度。
+
+主菜单和鱼缸的 RGB 平时熄灭，倾斜触发操作或摇动喂食成功时短亮。
+
+开缸时有霓虹灯鱼、金鱼和神仙鱼。左倾打开选鱼，左右倾切换名称和外观预览，前倾加入。选鱼菜单还有黄尾蓝魔、黄一字吊、蓝吊、红雷达、红鹦鹉、绿虎皮、紫草莓、黑白小丑、银龙鱼和人字蝶鱼，共 13 种，全缸最多 10 条鱼。
+
+持续右倾 10 秒会重置鱼缸，清掉原有鱼和饲料，恢复水草初始高度，并随机放入 4 种各一条的新鱼。屏幕会显示倒计时，倾回去就会取消。
+
+摇一摇喂食。没被吃掉的饲料会沉底，约 28 秒后消失。藻和软珊瑚被啃到最低时，只留一小截附着基部，再慢慢长回来。鱼长期缺少食物仍会饿死，死亡时会停游、下沉并淡出。缸底有翡翠蟹、清洁虾和马蹄螺沿沙地与礁石活动。鱼、造景和底栖动物的状态会保存在设备上。
+
+鱼会按各自食性刮藻、啃珊瑚或捕食小鱼。鱼群稀少时藻和珊瑚会加速恢复，礁缝会在造景恢复后补入鱼苗。[查看物种属性表](Docs/aquarium-ecology.md)
+
+气泡会从缸底随机冒出，边上浮边变大，在水面消散。
+
+写实版从 TF 卡加载带遮挡的礁景，内置 13 种鱼、3 种底栖动物和 5 种水草、珊瑚的写实贴图。TF 卡上的鱼和造景贴图可覆盖内置版本。卡上暂无可用礁景时，Realistic 会显示像素画面。已用独立写实版上传过的素材可继续使用。 [写实素材来源](Docs/aquarium-assets/README.md) · [独立写实鱼缸](https://github.com/6xdax/holocubic-realistic-aquarium)
+
+用 USB 上传时，让板子停留在 AIO 主菜单或 Realistic，关闭占用串口的监视器。以下命令在项目根目录运行。
+
+```powershell
+python -m pip install pyserial==3.5
+python AIO_Tool/upload_assets_usb.py --port COM3
+```
+
+脚本默认使用项目内的 [写实素材](放置到内存卡/aquarium/realistic)。设备会读回校验整包，在 Realistic 里上传时会尝试立即加载，从主菜单上传后进 Realistic 即可看到。使用读卡器时，可以把 [aquarium 文件夹](放置到内存卡/aquarium) 拷到 TF 卡根目录。
+
 ##### 屏幕分享、电脑投屏（Screen share）
 1. 运行APP条件：无需内存卡，但需要利用`Web Server服务`app设置wifi密码（确保能连上路由器）。为避免wifi连接时，功率不够导致重启，请确保USB口供电充足。
 2. 上位机目前使用第三方软件，后期会独立编写投屏上位机，提高性能。
@@ -124,9 +151,9 @@ B站功能操作演示视频链接 https://www.bilibili.com/video/BV1wS4y1R7YF/
 
 ##### 浏览器观看小屏画面
 
-通过 Web Server 配置 HoloCubic 的 2.4 GHz Wi-Fi，然后回到主菜单或打开 Aquarium。电脑连接同一局域网后，在浏览器打开 `http://holocubic.local:8082/`。也可以在串口监视器查看 `Screen mirror` 输出，用设备 IP 地址和端口 `8082` 访问。
+通过 Web Server 配置 HoloCubic 的 2.4 GHz Wi-Fi，然后回到主菜单或打开鱼缸。电脑连接同一局域网后，在浏览器打开 `http://holocubic.local:8082/`。也可以在串口监视器查看 `Screen mirror` 输出，用设备 IP 地址和端口 `8082` 访问。
 
-镜像页支持主菜单和 Aquarium。进入其他应用时网页会等待，回到主菜单或鱼缸后自动继续。
+镜像页支持主菜单、Aquarium 和 Realistic。进入其他应用时网页会等待，回到主菜单或鱼缸后自动继续。
 
 ##### 天气、时钟（Weather）
 一共有两款天气时钟APP
@@ -236,7 +263,7 @@ APP演示视频：【LVGL菜单#透明小电视#LVGL开发】 https://www.bilibi
 
 ### 关于编译工程代码
 1. 本工程代码是基于vscode上的PlatformIO插件中的ESP32-Pico的Arduino平台开发。具体教程可以上`B站`找。推荐教程[https://b23.tv/kibhGD](https://b23.tv/kibhGD)
-2. 记得修改工程下`platformio.ini`文件中`upload_port`字段成对应自己COMM口。
+2. PlatformIO 默认检测串口。需要指定时，在 `platformio.ini` 中启用 `upload_port`，并填写设备对应的端口。
 3. 如果希望屏蔽掉内置的部分文件，请在`AIO_Firmware_PIO\src\app\app_conf.h`中对应的`APP宏`修改为`0`即可屏蔽。
 4. 目前最新版本已经不需要大家特意修改SPI库中的SPI引脚了，本工程的`lib`下单独放置了一个已经修改好了SPI引脚的SPI库。以下是此前版本的操作（可忽略）
 

@@ -82,14 +82,18 @@ static const char *get_file_basename(const char *path)
 
 void SdCard::init()
 {
-    SPIClass *sd_spi = new SPIClass(HSPI);          // another SPI
-    sd_spi->begin(SD_SCK, SD_MISO, SD_MOSI, SD_SS); // Replace default HSPI pins
-    if (!SD.begin(SD_SS, *sd_spi, 80000000))        // SD-Card SS pin is 15
+    if (tf_vfs != nullptr)
+    {
+        return;
+    }
+
+    static SPIClass sd_spi(HSPI);
+    sd_spi.begin(SD_SCK, SD_MISO, SD_MOSI, SD_SS);
+    if (!SD.begin(SD_SS, sd_spi, 80000000))
     {
         Serial.println("Card Mount Failed");
         return;
     }
-    tf_vfs = &SD;
     uint8_t cardType = SD.cardType();
 
     // 目前SD_MMC驱动与硬件引脚存在冲突
@@ -105,6 +109,7 @@ void SdCard::init()
         Serial.println("No SD card attached");
         return;
     }
+    tf_vfs = &SD;
 
     Serial.print("SD Card Type: ");
     if (cardType == CARD_MMC)
@@ -126,6 +131,15 @@ void SdCard::init()
 
     uint64_t cardSize = SD.cardSize() / (1024 * 1024);
     Serial.printf("SD Card Size: %lluMB\n", cardSize);
+}
+
+fs::FS *SdCard::filesystem()
+{
+    if (tf_vfs == nullptr)
+    {
+        init();
+    }
+    return tf_vfs;
 }
 
 void SdCard::listDir(const char *dirname, uint8_t levels)

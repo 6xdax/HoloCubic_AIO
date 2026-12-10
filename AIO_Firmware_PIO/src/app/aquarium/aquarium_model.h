@@ -10,13 +10,36 @@ constexpr int width = 240;
 constexpr int height = 240;
 constexpr unsigned fish_capacity = 10;
 constexpr unsigned food_capacity = 12;
+constexpr unsigned seaweed_count = 10;
+constexpr unsigned coral_count = 2;
+constexpr unsigned habitat_count = seaweed_count + coral_count;
+constexpr int seaweed_segment_height = 4;
 
 enum class Species : uint8_t
 {
+    // Append new species so existing save IDs keep their meaning.
     NeonTetra,
     Goldfish,
     Angelfish,
+    YellowtailDamselfish,
+    OrangeShoulderTang,
+    BlueTang,
+    Firefish,
+    BloodParrot,
+    GreenTigerBarb,
+    StrawberryDottyback,
+    BlackClownfish,
+    SilverArowana,
+    ThreadfinButterflyfish,
     Count
+};
+
+enum Diet : uint8_t
+{
+    PelletsOnly = 0,
+    GrazeAlgae = 1,
+    GrazeCoral = 2,
+    HuntFish = 4
 };
 
 struct SpeciesInfo
@@ -28,6 +51,10 @@ struct SpeciesInfo
     float lifespan_seconds;
     float swim_speed;
     float digestion_seconds;
+    float breeding_interval;
+    float starvation_tolerance;
+    uint8_t diet;
+    float prey_width_ratio;
 };
 
 const SpeciesInfo &speciesInfo(Species species);
@@ -71,13 +98,97 @@ struct Food
 {
     float x;
     float y;
-    float remaining_seconds;
+    float remaining_seconds; // Counts down after the pellet reaches the bottom.
+};
+
+enum class HabitatSpecies : uint8_t
+{
+    FeatherCaulerpa,
+    SeaLettuce,
+    Halimeda,
+    PulsingXenia,
+    LeatherCoral,
+    Count
+};
+
+struct HabitatInfo
+{
+    uint8_t adult_height;
+    uint8_t food_kind;
+    float growth_seconds;
+    float renewal_seconds;
+    float remnant;
+    float bite;
+    float fullness_per_bite;
+};
+
+const HabitatInfo &habitatInfo(HabitatSpecies species);
+
+struct HabitatPatch
+{
+    HabitatSpecies species;
+    int x;
+    int base_y;
+    int lean;
+    uint8_t size_percent;
+    float growth;
+    float age_seconds;
+    bool foreground;
+
+    bool rootOnly() const;
+    int segments() const;
+    int tipX() const;
+    int tipY() const;
+};
+
+enum class BottomSpecies : uint8_t
+{
+    EmeraldCrab,
+    CleanerShrimp,
+    TrochusSnail,
+    Count
+};
+
+constexpr unsigned bottom_dweller_count = static_cast<unsigned>(BottomSpecies::Count);
+
+struct BottomSpeciesInfo
+{
+    uint8_t adult_width;
+    uint8_t adult_height;
+    float speed;
+    float maturity_seconds;
+    float lifespan_seconds;
+    float forage_interval;
+    float algae_bite;
+    bool eats_pellets;
+};
+
+const BottomSpeciesInfo &bottomSpeciesInfo(BottomSpecies species);
+
+struct BottomDweller
+{
+    BottomSpecies species;
+    float x;
+    float feet_y;
+    float age_seconds;
+    float forage_cooldown;
+    float roam_x;
+    float roam_y;
+    uint8_t snail_waypoint;
+    bool faces_right;
+    bool moving;
+
+    bool visible() const;
+    float sizeFraction() const;
+    int pixelWidth() const;
+    int pixelHeight() const;
 };
 
 class Tank
 {
 public:
     void reset(uint32_t seed);
+    void resetWithRandomFish(uint32_t seed);
     bool addFish(Species species);
     bool feed();
     bool update(float seconds);
@@ -93,6 +204,16 @@ public:
         uint8_t meals_since_breeding;
     };
 
+    struct BottomDwellerRecord
+    {
+        uint16_t age_tenths;
+        uint16_t x_tenths;
+        uint16_t feet_y_tenths;
+        uint16_t forage_cooldown_tenths;
+        uint8_t waypoint;
+        uint8_t faces_right;
+    };
+
     struct Save
     {
         uint16_t version;
@@ -100,6 +221,11 @@ public:
         FishRecord fish[fish_capacity];
         uint16_t fullness_thousandths[fish_capacity];
         uint16_t starvation_tenths[fish_capacity];
+        uint16_t seaweed_growth_thousandths[seaweed_count];
+        uint16_t coral_growth_thousandths[coral_count];
+        uint16_t habitat_age_seconds[habitat_count];
+        uint16_t recruitment_tenths;
+        BottomDwellerRecord bottom_dwellers[bottom_dweller_count];
     };
 
     Save snapshot() const;
@@ -107,13 +233,20 @@ public:
 
     Fish fish[fish_capacity];
     Food food[food_capacity];
+    HabitatPatch habitat[habitat_count];
+    BottomDweller bottom_dwellers[bottom_dweller_count];
 
 private:
     uint32_t random_state;
+    float recruitment_seconds;
     float randomBetween(float minimum, float maximum);
     void clear(uint32_t seed);
-    Fish *spawn(Species species, float x, float y);
-    bool breed();
+    void startBottomDweller(unsigned index, float age_seconds);
+    void updateBottomDwellers(float seconds, const bool *claimed);
+    Fish *spawn(Species species, float x, float y, bool replace_dying = false);
+    bool updateStep(float seconds);
+    bool breed(float nursery_cover);
+    bool recruit(float seconds, float algae_cover, float coral_cover);
 };
 
 class ShakeDetector

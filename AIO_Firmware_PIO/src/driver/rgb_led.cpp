@@ -1,11 +1,105 @@
 #include "rgb_led.h"
 #include "common.h"
 #include <Arduino.h>
+#include <freertos/semphr.h>
+#include <freertos/timers.h>
+
+namespace
+{
+constexpr uint32_t state_changed = 1u;
+constexpr uint32_t timer_step = 2u;
+constexpr uint32_t no_flash = UINT32_MAX;
+constexpr TickType_t feedback_duration = pdMS_TO_TICKS(300);
+constexpr uint8_t feedback_brightness = 48;
+constexpr uint32_t led_task_stack_bytes = 2048;
+
+enum class FrameType : uint8_t { None, Rgb, Hsv };
+
+struct LedFrame
+{
+    FrameType type;
+    uint8_t component_0;
+    uint8_t component_1;
+    uint8_t component_2;
+    uint8_t brightness;
+};
+
+StaticSemaphore_t state_mutex_storage;
+StaticTimer_t pattern_timer_storage;
+SemaphoreHandle_t state_mutex = nullptr;
+TimerHandle_t pattern_timer = nullptr;
+TaskHandle_t led_task = nullptr;
+LED_RUN_MODE run_mode = RUN_MODE_NONE;
+RgbParam g_rgb;
+RgbRunStatus rgb_status;
+bool feedback_enabled = false;
+bool flashing = false;
+uint32_t pending_flash = no_flash;
+
+TickType_t patternPeriod(int ms)
+{
+    const TickType_t ticks = pdMS_TO_TICKS(ms > 0 ? ms : 1);
+    return ticks > 0 ? ticks : 1;
+}
+
+void ledTask(void *);
+void onceChange();
+void hsvModeChange();
+void rgbModeChange();
+void count_cur_brightness();
+
+void timerStep(TimerHandle_t timer)
+{
+    if (xSemaphoreTake(state_mutex, 0) != pdTRUE)
+    {
+        return;
+    }
+    if (run_mode == RUN_MODE_TIMER)
+    {
+        xTaskNotify(led_task, timer_step, eSetBits);
+    }
+    else
+    {
+        // Retry an idle transition's stop if the timer queue was full.
+        xTimerStop(timer, 0);
+    }
+    xSemaphoreGive(state_mutex);
+}
+
+void enterIdle(bool allow_feedback)
+{
+    if (led_task == nullptr)
+    {
+        return;
+    }
+
+    xSemaphoreTake(state_mutex, portMAX_DELAY);
+    if (run_mode == RUN_MODE_TIMER)
+    {
+        xTimerStop(pattern_timer, 0);
+    }
+    run_mode = RUN_MODE_NONE;
+    feedback_enabled = allow_feedback;
+    if (!allow_feedback)
+    {
+        pending_flash = no_flash;
+        flashing = false;
+    }
+    xTaskNotify(led_task, state_changed, eSetBits);
+    xSemaphoreGive(state_mutex);
+}
+}
 
 void Pixel::init()
 {
     FastLED.addLeds<WS2812, RGB_LED_PIN, GRB>(rgb_buffers, RGB_LED_NUM);
-    FastLED.setBrightness(200);
+    state_mutex = xSemaphoreCreateMutexStatic(&state_mutex_storage);
+    if (state_mutex != nullptr &&
+        xTaskCreatePinnedToCore(ledTask, "led_taskHandler", led_task_stack_bytes, this,
+                                TASK_RGB_PRIORITY, &led_task, xPortGetCoreID()) != pdPASS)
+    {
+        led_task = nullptr;
+    }
 }
 
 Pixel &Pixel::setRGB(int r, int g, int b)
@@ -49,35 +143,36 @@ Pixel &Pixel::setBrightness(float duty)
     return *this;
 }
 
-LED_RUN_MODE run_mode = RUN_MODE_NONE;
-RgbParam g_rgb;
-RgbRunStatus rgb_status;
-BaseType_t taskRgbReturned;
-TaskHandle_t handleLed = NULL;
-TimerHandle_t xTimer_rgb = NULL;
-
-void led_timerHandler(TimerHandle_t xTimer);
-void led_taskHandler(void *parameter);
-static void hsvModeChange(void);
-static void rgbModeChange(void);
-static void onceChange(void);
-static void count_cur_brightness(void);
-
 bool set_rgb_and_run(RgbParam *rgb_setting, LED_RUN_MODE mode)
 {
-    if (RUN_MODE_NONE <= mode)
+    if (mode >= RUN_MODE_NONE || rgb_setting == nullptr || led_task == nullptr)
     {
-        // 创建失败
         return false;
     }
 
-    if (run_mode != mode)
+    xSemaphoreTake(state_mutex, portMAX_DELAY);
+    if (mode == RUN_MODE_TIMER)
     {
-        // 运行模式发生变化
-        rgb_stop();
-        run_mode = mode;
+        const TickType_t period = patternPeriod(rgb_setting->time);
+        if (pattern_timer == nullptr)
+        {
+            pattern_timer = xTimerCreateStatic("led_timerHandler", period, pdTRUE, nullptr,
+                                               timerStep, &pattern_timer_storage);
+        }
+        if (pattern_timer == nullptr || xTimerChangePeriod(pattern_timer, period, 0) != pdPASS)
+        {
+            xSemaphoreGive(state_mutex);
+            return false;
+        }
+        pending_flash = no_flash;
+        flashing = false;
     }
-
+    else if (run_mode == RUN_MODE_TIMER)
+    {
+        xTimerStop(pattern_timer, 0);
+    }
+    run_mode = mode;
+    feedback_enabled = false;
     g_rgb = *rgb_setting;
 
     // 拷贝数据
@@ -98,78 +193,132 @@ bool set_rgb_and_run(RgbParam *rgb_setting, LED_RUN_MODE mode)
         rgb_status.pos = 0;
     }
 
-    // 选择启动两种运行模式
-    if (RUN_MODE_TIMER == run_mode)
-    {
-        if (NULL != xTimer_rgb)
-        {
-            xTimerStop(xTimer_rgb, 0);
-            xTimer_rgb = NULL;
-        }
-        xTimer_rgb = xTimerCreate("led_timerHandler",
-                                  g_rgb.time / portTICK_PERIOD_MS,
-                                  pdTRUE, (void *)0, led_timerHandler);
-        xTimerStart(xTimer_rgb, 0); // 开启定时器
-    }
-    else if (RUN_MODE_TASK == run_mode)
-    {
-        if (NULL == handleLed)
-        {
-            taskRgbReturned = xTaskCreate(
-                led_taskHandler,
-                "led_taskHandler",
-                8 * 128, // 实际上 7*128就够用
-                (void *)&g_rgb.time,
-                TASK_RGB_PRIORITY,
-                &handleLed);
-            if (taskRgbReturned != pdPASS)
-            {
-                return false;
-            }
-        }
-    }
+    xTaskNotify(led_task, state_changed, eSetBits);
+    xSemaphoreGive(state_mutex);
     return true;
 }
 
-void led_timerHandler(TimerHandle_t xTimer)
+void rgb_feedback_only()
 {
-    onceChange();
+    enterIdle(true);
 }
 
-void led_taskHandler(void *parameter)
+void rgb_stop()
 {
-    const int *ms = (int *)parameter;
-    TickType_t wait_ticks = 0;
-    constexpr unsigned int feedback_duration_ms = 300;
-    constexpr uint8_t feedback_brightness = 48;
-
-    for (;;)
-    {
-        uint32_t color;
-        if (xTaskNotifyWait(0, 0, &color, wait_ticks) == pdTRUE)
-        {
-            FastLED.setBrightness(feedback_brightness);
-            rgb.setRGB((color >> 16) & 0xff, (color >> 8) & 0xff, color & 0xff);
-            wait_ticks = pdMS_TO_TICKS(feedback_duration_ms);
-        }
-        else
-        {
-            onceChange();
-            wait_ticks = pdMS_TO_TICKS(*ms);
-        }
-    }
+    enterIdle(false);
 }
 
 void rgb_flash(uint8_t red, uint8_t green, uint8_t blue)
 {
-    if (handleLed != NULL)
+    if (led_task == nullptr || xSemaphoreTake(state_mutex, 0) != pdTRUE)
     {
-        const uint32_t color = (uint32_t(red) << 16) | (uint32_t(green) << 8) | blue;
-        xTaskNotify(handleLed, color, eSetValueWithOverwrite);
+        return;
+    }
+
+    if (feedback_enabled || run_mode == RUN_MODE_TASK)
+    {
+        pending_flash = (uint32_t(red) << 16) | (uint32_t(green) << 8) | blue;
+        xTaskNotify(led_task, state_changed, eSetBits);
+    }
+    xSemaphoreGive(state_mutex);
+}
+
+namespace
+{
+void ledTask(void *parameter)
+{
+    Pixel &pixel = *static_cast<Pixel *>(parameter);
+    // The first show installs the RMT interrupt on this worker's core.
+    FastLED.setBrightness(200);
+    pixel.setRGB(0, 0, 0);
+
+    TickType_t wait_ticks = portMAX_DELAY;
+    TickType_t flashed_at = 0;
+    bool needs_clear = false;
+
+    for (;;)
+    {
+        uint32_t events = 0;
+        xTaskNotifyWait(0, UINT32_MAX, &events, wait_ticks);
+
+        LedFrame frame{};
+        xSemaphoreTake(state_mutex, portMAX_DELAY);
+        const bool starts_flash = pending_flash != no_flash;
+        if (starts_flash)
+        {
+            const uint32_t color = pending_flash;
+            pending_flash = no_flash;
+            frame = {FrameType::Rgb, uint8_t(color >> 16), uint8_t(color >> 8),
+                     uint8_t(color), feedback_brightness};
+            flashing = true;
+            needs_clear = true;
+        }
+        if (flashing)
+        {
+            const TickType_t elapsed = starts_flash ? 0 : xTaskGetTickCount() - flashed_at;
+            flashing = elapsed < feedback_duration;
+            if (flashing)
+            {
+                wait_ticks = feedback_duration - elapsed;
+            }
+        }
+
+        if (!flashing)
+        {
+            wait_ticks = portMAX_DELAY;
+            const bool task_pattern = run_mode == RUN_MODE_TASK;
+            if (task_pattern || (run_mode == RUN_MODE_TIMER && (events & (timer_step | state_changed))))
+            {
+                if (task_pattern || (events & timer_step))
+                {
+                    onceChange();
+                }
+                const float duty = constrain(rgb_status.current_brightness / 1000.0f, 0.0f, 1.0f);
+                if (g_rgb.mode == LED_MODE_RGB)
+                {
+                    frame = {FrameType::Rgb, rgb_status.current_r, rgb_status.current_g,
+                             rgb_status.current_b, uint8_t(255 * duty)};
+                }
+                else if (g_rgb.mode == LED_MODE_HSV)
+                {
+                    frame = {FrameType::Hsv, rgb_status.current_h, rgb_status.current_s,
+                             rgb_status.current_v, uint8_t(255 * duty)};
+                }
+                needs_clear = true;
+                if (task_pattern)
+                {
+                    wait_ticks = patternPeriod(g_rgb.time);
+                }
+            }
+            else if (run_mode == RUN_MODE_NONE && needs_clear)
+            {
+                frame = {FrameType::Rgb, 0, 0, 0, 0};
+                needs_clear = false;
+            }
+        }
+        xSemaphoreGive(state_mutex);
+
+        // Updates during show stay pending and replace this snapshot on the next wake.
+        if (frame.type != FrameType::None)
+        {
+            FastLED.setBrightness(frame.brightness);
+            if (frame.type == FrameType::Hsv)
+            {
+                pixel.setHVS(frame.component_0, frame.component_1, frame.component_2);
+            }
+            else
+            {
+                pixel.setRGB(frame.component_0, frame.component_1, frame.component_2);
+            }
+            if (starts_flash)
+            {
+                flashed_at = xTaskGetTickCount();
+            }
+        }
     }
 }
 
-static void onceChange(void)
+void onceChange()
 {
     if (LED_MODE_RGB == g_rgb.mode)
     {
@@ -181,7 +330,7 @@ static void onceChange(void)
     }
 }
 
-static void hsvModeChange(void)
+void hsvModeChange()
 {
     // HSV色彩的控制
     rgb_status.current_h += g_rgb.step_h;
@@ -222,15 +371,9 @@ static void hsvModeChange(void)
 
     // 计算当前背光值
     count_cur_brightness();
-
-    // 设置HSV状态
-    rgb.setHVS(rgb_status.current_h,
-               rgb_status.current_s,
-               rgb_status.current_v)
-        .setBrightness(rgb_status.current_brightness / 1000.0f);
 }
 
-static void rgbModeChange(void)
+void rgbModeChange()
 {
     // RGB色彩的控制
     if (0 == rgb_status.pos) // 控制到R
@@ -278,15 +421,9 @@ static void rgbModeChange(void)
 
     // 计算当前背光值
     count_cur_brightness();
-
-    // 设置RGB状态
-    rgb.setRGB(rgb_status.current_r,
-               rgb_status.current_g,
-               rgb_status.current_b)
-        .setBrightness(rgb_status.current_brightness / 1000.0f);
 }
 
-static void count_cur_brightness(void)
+void count_cur_brightness()
 {
     // 背光的控制
     if (g_rgb.max_brightness == g_rgb.min_brightness)
@@ -308,19 +445,4 @@ static void count_cur_brightness(void)
     }
 }
 
-void rgb_stop(void)
-{
-    if (RUN_MODE_TIMER == run_mode &&
-        NULL != xTimer_rgb)
-    {
-        xTimerStop(xTimer_rgb, 0);
-        xTimer_rgb = NULL;
-    }
-
-    if (RUN_MODE_TASK == run_mode &&
-        NULL != handleLed)
-    {
-        vTaskDelete(handleLed);
-        handleLed = NULL;
-    }
 }

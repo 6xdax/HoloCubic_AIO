@@ -261,16 +261,6 @@ void AppController::write_config(RgbConfig *cfg)
     w_data += tmp;
 
     g_flashCfg.writeFile(RGB_CONFIG_PATH, w_data.c_str());
-
-    // 初始化RGB灯 HSV色彩模式
-    RgbParam rgb_setting = {LED_MODE_HSV,
-                            rgb_cfg.min_value_0, rgb_cfg.min_value_1, rgb_cfg.min_value_2,
-                            rgb_cfg.max_value_0, rgb_cfg.max_value_1, rgb_cfg.max_value_2,
-                            rgb_cfg.step_0, rgb_cfg.step_1, rgb_cfg.step_2,
-                            rgb_cfg.min_brightness, rgb_cfg.max_brightness,
-                            rgb_cfg.brightness_step, rgb_cfg.time};
-    // 初始化RGB任务
-    set_rgb_and_run(&rgb_setting);
 }
 
 void AppController::deal_config(APP_MESSAGE_TYPE type,

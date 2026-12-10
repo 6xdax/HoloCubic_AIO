@@ -168,7 +168,7 @@ Note: The program is written by ` redwolf `
 
 ### About compiling engineering code
 1. This project code is based on the ESP32-Pico Arduino platform of PlatformIO plug-in on vcode. Specific tutorials can be found in Bilibili. Recommended Tutorial [https://b23.tv/kibhGD] (https://b23.tv/kibhGD)
-2. Remember to modify the ` upload_port 'field in the ` platformio.ini' file under the project to correspond to its own COMM port.
+2. PlatformIO detects the serial port automatically. To select one explicitly, enable `upload_port` in `platformio.ini` and enter the port for your device.
 3. At present, the latest version does not need to modify the SPI pins in the SPI library. A SPI library with modified SPI pins is placed separately under the ` lib ` of this project. The following are the actions of previous versions (negligible) 
 
 ~~Then you need to modify an official library file to use it normally (otherwise, the memory card will fail to read):

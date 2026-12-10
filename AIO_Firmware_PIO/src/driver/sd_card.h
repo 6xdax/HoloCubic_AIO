@@ -40,6 +40,7 @@ private:
 
 public:
     void init();
+    fs::FS *filesystem();
 
     void listDir(const char *dirname, uint8_t levels);
 

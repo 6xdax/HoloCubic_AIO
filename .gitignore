@@ -1,2 +1,5 @@
 Docs/LvglFontTool
 .idea/
+
+/backups/
+__pycache__/

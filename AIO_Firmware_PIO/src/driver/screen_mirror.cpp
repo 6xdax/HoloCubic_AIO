@@ -25,10 +25,24 @@ struct Capture
     bool ready;
 };
 
+struct Frame
+{
+    std::unique_ptr<uint8_t, decltype(&std::free)> pixels{nullptr, &std::free};
+    int side;
+};
+
+enum class FrameStatus
+{
+    Ready,
+    Idle,
+    Busy
+};
+
 lv_obj_t *menu_screen = nullptr;
 lv_obj_t *aquarium_screen = nullptr;
 SemaphoreHandle_t capture_mutex = nullptr;
 SemaphoreHandle_t capture_done = nullptr;
+SemaphoreHandle_t request_mutex = nullptr;
 Capture *pending_capture = nullptr;
 Capture *rendering_capture = nullptr;
 bool screen_available = false;
@@ -73,35 +87,52 @@ esp_err_t serve_page(httpd_req_t *request)
     return httpd_resp_send(request, screen_mirror_page, sizeof(screen_mirror_page) - 1);
 }
 
-esp_err_t serve_frame(httpd_req_t *request)
+bool init_capture()
 {
-    if (!on_station_network(request))
+    if (capture_mutex == nullptr)
     {
-        return frame_status(request, "403 Forbidden");
+        capture_mutex = xSemaphoreCreateMutex();
     }
-    httpd_resp_set_hdr(request, "Cache-Control", "no-store");
+    if (capture_done == nullptr)
+    {
+        capture_done = xSemaphoreCreateBinary();
+    }
+    if (request_mutex == nullptr)
+    {
+        request_mutex = xSemaphoreCreateMutex();
+    }
+    return capture_mutex != nullptr && capture_done != nullptr && request_mutex != nullptr;
+}
+
+FrameStatus capture_frame(Frame &frame, int side)
+{
+    if (xSemaphoreTake(request_mutex, pdMS_TO_TICKS(100)) != pdTRUE)
+    {
+        return FrameStatus::Busy;
+    }
     xSemaphoreTake(capture_mutex, portMAX_DELAY);
     const bool available = screen_available;
     xSemaphoreGive(capture_mutex);
     if (!available)
     {
-        return frame_status(request, "204 No Content");
+        xSemaphoreGive(request_mutex);
+        return FrameStatus::Idle;
     }
 
-    int side = full_size;
-    std::unique_ptr<uint8_t, decltype(&std::free)> pixels(
-        static_cast<uint8_t *>(std::malloc(side * side)), &std::free);
-    if (!pixels)
+    frame.pixels.reset(static_cast<uint8_t *>(std::malloc(side * side)));
+    if (!frame.pixels && side == full_size)
     {
         side = reduced_size;
-        pixels.reset(static_cast<uint8_t *>(std::malloc(side * side)));
+        frame.pixels.reset(static_cast<uint8_t *>(std::malloc(side * side)));
     }
-    if (!pixels)
+    if (!frame.pixels)
     {
-        return frame_status(request, "503 Service Unavailable");
+        xSemaphoreGive(request_mutex);
+        return FrameStatus::Busy;
     }
 
-    Capture capture = {pixels.get(), side, 0, false};
+    frame.side = side;
+    Capture capture = {frame.pixels.get(), side, 0, false};
     xSemaphoreTake(capture_done, 0);
     xSemaphoreTake(capture_mutex, portMAX_DELAY);
     pending_capture = &capture;
@@ -112,13 +143,31 @@ esp_err_t serve_frame(httpd_req_t *request)
     xSemaphoreTake(capture_mutex, portMAX_DELAY);
     pending_capture = nullptr;
     xSemaphoreGive(capture_mutex);
-    if (!capture.ready)
+    xSemaphoreGive(request_mutex);
+    return capture.ready ? FrameStatus::Ready : FrameStatus::Idle;
+}
+
+esp_err_t serve_frame(httpd_req_t *request)
+{
+    if (!on_station_network(request))
+    {
+        return frame_status(request, "403 Forbidden");
+    }
+    httpd_resp_set_hdr(request, "Cache-Control", "no-store");
+
+    Frame frame;
+    const FrameStatus status = capture_frame(frame, full_size);
+    if (status == FrameStatus::Idle)
     {
         return frame_status(request, "204 No Content");
     }
+    if (status == FrameStatus::Busy)
+    {
+        return frame_status(request, "503 Service Unavailable");
+    }
 
     httpd_resp_set_type(request, "application/octet-stream");
-    return httpd_resp_send(request, reinterpret_cast<const char *>(pixels.get()), side * side);
+    return httpd_resp_send(request, reinterpret_cast<const char *>(frame.pixels.get()), frame.side * frame.side);
 }
 }
 
@@ -155,15 +204,7 @@ void screen_mirror_start()
         attempted = true;
         last_attempt = now;
 
-        if (capture_mutex == nullptr)
-        {
-            capture_mutex = xSemaphoreCreateMutex();
-        }
-        if (capture_done == nullptr)
-        {
-            capture_done = xSemaphoreCreateBinary();
-        }
-        if (capture_mutex == nullptr || capture_done == nullptr)
+        if (!init_capture())
         {
             return;
         }
@@ -236,8 +277,8 @@ void screen_mirror_copy_pixels(const lv_area_t *area, const lv_color_t *colors)
     }
 
     Capture &capture = *rendering_capture;
-    const int step = full_size / capture.side;
     const int row_width = area->x2 - area->x1 + 1;
+    const int step = full_size / capture.side;
     capture.source_pixels += row_width * (area->y2 - area->y1 + 1);
     for (int y = (area->y1 + step - 1) / step * step; y <= area->y2; y += step)
     {

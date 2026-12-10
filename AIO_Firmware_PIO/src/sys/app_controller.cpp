@@ -1,9 +1,13 @@
 #include "app_controller.h"
 #include "app_controller_gui.h"
 #include "driver/screen_mirror.h"
+#include "app/app_conf.h"
 #include "common.h"
 #include "interface.h"
 #include "Arduino.h"
+#if APP_AQUARIUM_USE
+#include "driver/usb_theme_upload.h"
+#endif
 
 const char *app_event_type_info[] = {"APP_MESSAGE_WIFI_CONN", "APP_MESSAGE_WIFI_AP",
                                      "APP_MESSAGE_WIFI_ALIVE", "APP_MESSAGE_WIFI_DISCONN",
@@ -143,6 +147,22 @@ bool AppController::usesDirectionalPitch() const
 
 int AppController::main_process(ImuAction *act_info)
 {
+#if APP_AQUARIUM_USE
+    const bool receiving_theme = usbThemeReceiving();
+    if (receiving_theme || !app_exit_flag || aquariumRealisticActive())
+    {
+        usbThemePoll();
+    }
+    if (receiving_theme || usbThemeReceiving())
+    {
+        // Keep the current view and service the next serial packet without the menu delay.
+        act_info->active = ACTIVE_TYPE::UNKNOWN;
+        act_info->isValid = 0;
+        vTaskDelay(1);
+        return 0;
+    }
+#endif
+
     if (ACTIVE_TYPE::UNKNOWN != act_info->active)
     {
         Serial.print(F("[Operate]\tact_info->active: "));
@@ -441,15 +461,7 @@ void AppController::app_exit()
                             appList[cur_app_index]->app_name,
                             LV_SCR_LOAD_ANIM_NONE, true);
 
-    // 恢复RGB灯  HSV色彩模式
-    RgbConfig *cfg = &rgb_cfg;
-    RgbParam rgb_setting = {LED_MODE_HSV,
-                            cfg->min_value_0, cfg->min_value_1, cfg->min_value_2,
-                            cfg->max_value_0, cfg->max_value_1, cfg->max_value_2,
-                            cfg->step_0, cfg->step_1, cfg->step_2,
-                            cfg->min_brightness, cfg->max_brightness,
-                            cfg->brightness_step, cfg->time};
-    set_rgb_and_run(&rgb_setting);
+    rgb_feedback_only();
 
     // 设置CPU主频
     if (1 == this->sys_cfg.power_mode)

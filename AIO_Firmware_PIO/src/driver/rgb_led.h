@@ -134,6 +134,7 @@ struct RgbRunStatus
 
 bool set_rgb_and_run(RgbParam *rgb_setting,
                      LED_RUN_MODE mode = RUN_MODE_TASK);
+void rgb_feedback_only();
 void rgb_flash(uint8_t red, uint8_t green, uint8_t blue);
 void rgb_stop(void);
 
