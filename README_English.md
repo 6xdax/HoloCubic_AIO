@@ -33,6 +33,8 @@ _**Welcome to AIO internal test QQ discussion group**_
 6. Provide web files to upload to SD card (including deletion), without unplugging SD to update pictures.
 7. Provide a complete set of upper computer software and open source upper computer source code. Https://github.com/ClimbSnail/HoloCubic_AIO_Tool 
 
+This 30-second demo shows the realistic reef, crabs climbing the rocks, the fish picker, and feeding in the pixel aquarium. It captures the AIO firmware running offscreen with simulated gestures. [Watch the aquarium demo (MP4)](Docs/media/aquarium-demo.mp4)
+
 ### This firmware designs a set of low coupling framework, which is more conducive to the realization of multi-functions 
 Bilibili function operation demonstration video link https://www.bilibili.com/video/BV1wS4y1R7YF/
 

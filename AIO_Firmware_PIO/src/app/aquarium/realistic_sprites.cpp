@@ -2800,7 +2800,7 @@ const Sprite habitat_sprites[] = {
     {habitat_03, 24, 24},
     {habitat_04, 26, 28},
 };
-static_assert(sizeof(habitat_sprites) / sizeof(Sprite) == static_cast<unsigned>(HabitatSpecies::Count),
+static_assert(sizeof(habitat_sprites) / sizeof(Sprite) == habitat_texture_count,
               "Each habitat species must have a default texture");
 
 const Sprite bottom_sprites[] = {

@@ -11,8 +11,10 @@ constexpr int height = 240;
 constexpr unsigned fish_capacity = 10;
 constexpr unsigned food_capacity = 12;
 constexpr unsigned seaweed_count = 10;
-constexpr unsigned coral_count = 2;
+constexpr unsigned soft_coral_count = 2;
+constexpr unsigned coral_count = soft_coral_count + 1;
 constexpr unsigned habitat_count = seaweed_count + coral_count;
+constexpr unsigned torch_coral_index = seaweed_count + soft_coral_count;
 constexpr int seaweed_segment_height = 4;
 
 enum class Species : uint8_t
@@ -83,10 +85,13 @@ struct Fish
     float dying_seconds;
     float fullness;
     float starvation_seconds;
+    float turn_hold_seconds;
     Species species;
     FishLife life;
     uint8_t meals_since_breeding;
     bool faces_right;
+    bool steering_right; // Intended direction lets the turn begin while the fish slows down.
+    bool was_foraging;
 
     float sizeFraction() const;
     int pixelWidth() const;
@@ -108,6 +113,7 @@ enum class HabitatSpecies : uint8_t
     Halimeda,
     PulsingXenia,
     LeatherCoral,
+    DragonSoulTorch,
     Count
 };
 
@@ -149,6 +155,7 @@ enum class BottomSpecies : uint8_t
     Count
 };
 
+constexpr int bottom_sand_y = 218;
 constexpr unsigned bottom_dweller_count = static_cast<unsigned>(BottomSpecies::Count);
 
 struct BottomSpeciesInfo
@@ -172,9 +179,10 @@ struct BottomDweller
     float feet_y;
     float age_seconds;
     float forage_cooldown;
+    float reef_wait_seconds;
     float roam_x;
     float roam_y;
-    uint8_t snail_waypoint;
+    uint8_t waypoint;
     bool faces_right;
     bool moving;
 
@@ -210,7 +218,7 @@ public:
         uint16_t x_tenths;
         uint16_t feet_y_tenths;
         uint16_t forage_cooldown_tenths;
-        uint8_t waypoint;
+        uint8_t waypoint; // Sand waypoint (0-3) or a tagged reef waypoint.
         uint8_t faces_right;
     };
 
@@ -222,10 +230,13 @@ public:
         uint16_t fullness_thousandths[fish_capacity];
         uint16_t starvation_tenths[fish_capacity];
         uint16_t seaweed_growth_thousandths[seaweed_count];
-        uint16_t coral_growth_thousandths[coral_count];
-        uint16_t habitat_age_seconds[habitat_count];
+        uint16_t coral_growth_thousandths[soft_coral_count];
+        uint16_t habitat_age_seconds[torch_coral_index];
         uint16_t recruitment_tenths;
         BottomDwellerRecord bottom_dwellers[bottom_dweller_count];
+        // Appended in version 7 to preserve the layout of the older saves.
+        uint16_t torch_growth_thousandths;
+        uint16_t torch_age_seconds;
     };
 
     Save snapshot() const;
@@ -240,6 +251,7 @@ private:
     uint32_t random_state;
     float recruitment_seconds;
     float randomBetween(float minimum, float maximum);
+    void chooseCruiseDestination(Fish &fish);
     void clear(uint32_t seed);
     void startBottomDweller(unsigned index, float age_seconds);
     void updateBottomDwellers(float seconds, const bool *claimed);

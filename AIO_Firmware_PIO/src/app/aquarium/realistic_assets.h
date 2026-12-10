@@ -15,7 +15,9 @@ constexpr unsigned water_id = 0;
 constexpr unsigned mask_id = 1;
 constexpr unsigned first_fish = 2;
 constexpr unsigned first_habitat = first_fish + static_cast<unsigned>(Species::Count);
-constexpr unsigned asset_count = first_habitat + static_cast<unsigned>(HabitatSpecies::Count);
+// The torch coral is drawn by the firmware. TF packs retain the original habitat texture IDs.
+constexpr unsigned habitat_texture_count = static_cast<unsigned>(HabitatSpecies::DragonSoulTorch);
+constexpr unsigned asset_count = first_habitat + habitat_texture_count;
 constexpr std::size_t path_capacity = 64;
 
 constexpr int water_side = 120;

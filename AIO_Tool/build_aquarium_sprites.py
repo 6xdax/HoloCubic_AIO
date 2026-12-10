@@ -64,7 +64,7 @@ def main():
     }
     counts = {
         "fish": "static_cast<unsigned>(Species::Count)",
-        "habitat": "static_cast<unsigned>(HabitatSpecies::Count)",
+        "habitat": "habitat_texture_count",
         "bottom": "bottom_dweller_count",
     }
     with Image.open(ATLAS) as source:

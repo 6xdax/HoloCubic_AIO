@@ -5,6 +5,7 @@
 
 #include "aquarium_model.h"
 #include "aquarium_bottom_draw.h"
+#include "aquarium_fish_draw.h"
 #include "realistic_scene.h"
 #include "driver/screen_mirror.h"
 #include "driver/usb_theme_upload.h"
@@ -27,16 +28,19 @@ LV_FONT_DECLARE(aquarium_picker_font);
 
 namespace
 {
-constexpr uint32_t frame_interval_ms = 40;
+constexpr uint32_t frame_interval_ms = 33;
 constexpr uint32_t picker_timeout_ms = 9000;
+constexpr uint32_t picker_confirm_ms = 100;
+constexpr uint32_t picker_repeat_delay_ms = 800;
+constexpr uint32_t picker_repeat_ms = 650;
 constexpr uint32_t checkpoint_interval_ms = 120000;
 constexpr int neutral_tilt_threshold = 2500;
 constexpr uint32_t reset_hold_ms = 10000;
 constexpr uint32_t reset_hint_delay_ms = 700;
-constexpr uint32_t reset_sample_gap_ms = 320;
+constexpr uint32_t max_motion_sample_gap_ms = 320;
 constexpr uint32_t reset_done_notice_ms = 1600;
-constexpr int right_tilt_threshold = 4000;
-constexpr int right_hold_threshold = 3200;
+constexpr int tilt_threshold = 4000;
+constexpr int held_tilt_threshold = 3200;
 
 constexpr int sprite_width = 15;
 constexpr int sprite_height = 9;
@@ -217,6 +221,7 @@ static_assert(sizeof(fish_palettes) / sizeof(fish_palettes[0]) == species_count,
               "Each selectable fish needs a palette");
 
 aquarium::Tank tank;
+aquarium::FishTurn fish_turns[aquarium::fish_capacity];
 aquarium::ShakeDetector shake_detector;
 aquarium::RealisticScene realistic_scene;
 enum class AquariumMode { Inactive, Pixel, Realistic };
@@ -232,12 +237,18 @@ uint32_t scene_time;
 uint32_t bubble_seed;
 uint32_t last_save_at;
 uint32_t picker_used_at;
-uint32_t pending_tilt_at;
-ACTIVE_TYPE pending_tilt = UNKNOWN;
+struct PickerTilt
+{
+    ACTIVE_TYPE direction;
+    uint32_t since;
+    uint32_t wait_ms;
+};
+PickerTilt picker_tilt{UNKNOWN, 0, picker_confirm_ms};
 aquarium::Species selected_species = aquarium::Species::NeonTetra;
 bool picker_open;
 bool forward_latched;
-bool side_latched;
+bool forward_pending;
+uint32_t pending_forward_at;
 enum class ResetGesture { Idle, Holding, WaitForUpright };
 ResetGesture reset_gesture;
 uint32_t reset_state_since;
@@ -277,6 +288,11 @@ uint32_t fishColor(char pixel, const FishPalette &palette)
 void drawFishSprite(lv_draw_ctx_t *ctx, lv_draw_rect_dsc_t &brush, aquarium::Species species,
                     const lv_area_t &bounds, bool faces_right)
 {
+    if (!_lv_area_is_on(&bounds, ctx->clip_area))
+    {
+        return;
+    }
+
     const unsigned species_index = static_cast<unsigned>(species);
     const int fish_width = lv_area_get_width(&bounds);
     const int fish_height = lv_area_get_height(&bounds);
@@ -337,6 +353,68 @@ void drawFishSprite(lv_draw_ctx_t *ctx, lv_draw_rect_dsc_t &brush, aquarium::Spe
     }
 }
 
+void drawTurnedPixelFish(lv_draw_ctx_t *ctx, lv_draw_rect_dsc_t &brush, aquarium::Species species,
+                         const lv_area_t &bounds, const lv_area_t &area, const aquarium::FishPose &pose)
+{
+    const unsigned index = static_cast<unsigned>(species);
+    const auto &sprite = fish_sprites[index];
+    const auto &palette = fish_palettes[index];
+    const auto projection = aquarium::projectFish(bounds, area, pose);
+    if (!_lv_area_is_on(&projection.area, ctx->clip_area))
+    {
+        return;
+    }
+
+    const lv_opa_t opacity = brush.bg_opa;
+    aquarium::drawProjectedFish(ctx, projection, sprite_width, sprite_height, 0,
+        [&](int x, int y, lv_color_t &destination) {
+            const char pixel = sprite[y][x];
+            if (pixel != ' ')
+            {
+                const lv_color_t color = lv_color_hex(fishColor(pixel, palette));
+                destination = opacity == LV_OPA_COVER ? color : lv_color_mix(color, destination, opacity);
+            }
+        });
+
+    // Place the eye consistently across LVGL buffer strips at sprite sizes too small to sample it reliably.
+    if ((projection.width < sprite_width || projection.height < sprite_height) && pose.width_percent >= 65)
+    {
+        for (int y = 0; y < sprite_height; ++y)
+        {
+            const char *eye = std::strchr(sprite[y], 'e');
+            if (eye != nullptr)
+            {
+                const int x = static_cast<int>(eye - sprite[y]);
+                const auto pupil = projection.projectTexel(x, y, sprite_width, sprite_height);
+                const auto highlight = projection.projectTexel(x - 1, y, sprite_width, sprite_height);
+                if (highlight.x != pupil.x || highlight.y != pupil.y)
+                {
+                    drawBlock(ctx, brush, fishColor('w', palette), highlight.x, highlight.y, 1, 1);
+                }
+                drawBlock(ctx, brush, fishColor('e', palette), pupil.x, pupil.y, 1, 1);
+                break;
+            }
+        }
+    }
+}
+
+void updateFishTurns(uint32_t elapsed_ms)
+{
+    for (unsigned index = 0; index < aquarium::fish_capacity; ++index)
+    {
+        fish_turns[index].update(tank.fish[index], elapsed_ms);
+    }
+}
+
+void resetFishTurns()
+{
+    for (auto &turn : fish_turns)
+    {
+        turn = {};
+    }
+    updateFishTurns(0);
+}
+
 void drawFish(lv_draw_ctx_t *ctx, lv_draw_rect_dsc_t &brush, const lv_area_t &area, unsigned index)
 {
     const aquarium::Fish &fish = tank.fish[index];
@@ -347,17 +425,30 @@ void drawFish(lv_draw_ctx_t *ctx, lv_draw_rect_dsc_t &brush, const lv_area_t &ar
     const int width = fish.pixelWidth();
     const int height = fish.pixelHeight();
     const bool dying = fish.life == aquarium::FishLife::Dying;
-    const int bob = dying ? 0 : static_cast<int>((scene_time / 160 + index) % 3) - 1;
-    const int left = area.x1 + static_cast<int>(fish.x) - width / 2;
-    const int top = area.y1 + static_cast<int>(fish.y) - height / 2 + bob;
+    constexpr unsigned bob_period_ms = 960;
+    const unsigned bob_angle = ((scene_time + index * 137U) % bob_period_ms) * 360U / bob_period_ms;
+    const float bob = dying ? 0.0f : lv_trigo_sin(bob_angle) * (1.0f / LV_TRIGO_SIN_MAX);
+    const int left = std::max<int>(area.x1, std::min<int>(area.x2 - width + 1,
+                                    area.x1 + static_cast<int>(fish.x + 0.5f) - width / 2));
+    const int top = std::max<int>(area.y1, std::min<int>(area.y2 - height + 1,
+                                   area.y1 + static_cast<int>(fish.y + bob + 0.5f) - height / 2));
     lv_area_t bounds;
     lv_area_set(&bounds, left, top, left + width - 1, top + height - 1);
     brush.bg_opa = dying ? static_cast<lv_opa_t>(LV_OPA_COVER * fish.dying_seconds / aquarium::death_animation_seconds)
                          : static_cast<lv_opa_t>(LV_OPA_COVER);
-    if (!realistic_scene.drawFish(ctx, bounds, fish.species, fish.faces_right,
-                                  dying ? 0u : scene_time + index * 97, brush.bg_opa))
+    const auto pose = fish_turns[index].pose(fish.faces_right);
+    if (realistic_scene.drawFish(ctx, bounds, area, fish.species, pose,
+                                 dying ? 0u : scene_time + index * 97, brush.bg_opa))
     {
-        drawFishSprite(ctx, brush, fish.species, bounds, fish.faces_right);
+        return;
+    }
+    if (pose.level())
+    {
+        drawFishSprite(ctx, brush, fish.species, bounds, pose.faces_right);
+    }
+    else
+    {
+        drawTurnedPixelFish(ctx, brush, fish.species, bounds, area, pose);
     }
 }
 
@@ -394,16 +485,19 @@ void drawPickerPreview(lv_event_t *event)
 
 bool drawTexturedHabitat(lv_draw_ctx_t *ctx, const lv_area_t &area, const aquarium::HabitatPatch &patch, int sway)
 {
-    if (!realistic_scene.active())
+    const unsigned species = static_cast<unsigned>(patch.species);
+    if (!realistic_scene.active() || species >= aquarium::texture::habitat_texture_count)
     {
         return false;
     }
 
     constexpr int full_width[] = {39, 37, 27, 32, 44};
+    static_assert(sizeof(full_width) / sizeof(full_width[0]) == aquarium::texture::habitat_texture_count,
+                  "Each habitat texture needs a draw width");
     const auto &info = aquarium::habitatInfo(patch.species);
     const float size = patch.growth * patch.size_percent * 0.01f;
     const int height = std::max(3, static_cast<int>(info.adult_height * size + 0.5f));
-    const int width = std::max(3, static_cast<int>(full_width[static_cast<unsigned>(patch.species)] * size + 0.5f));
+    const int width = std::max(3, static_cast<int>(full_width[species] * size + 0.5f));
     const int left = area.x1 + patch.x - width / 2;
     const int base = area.y1 + patch.base_y;
     lv_area_t bounds;
@@ -451,6 +545,115 @@ void drawSeaweed(lv_draw_ctx_t *ctx, lv_draw_rect_dsc_t &brush, const lv_area_t 
                 const int leaf_width = fan_leaf ? 6 + index % 3 : 3 + index % 3;
                 drawBlock(ctx, brush, foreground ? 0x368d56 : 0x225746,
                           x + (left ? -leaf_width : 3), y - 2, leaf_width, beaded_leaf ? 4 : 3);
+            }
+        }
+    }
+}
+
+void drawTorchCoral(lv_draw_ctx_t *ctx, const lv_area_t &area, const aquarium::HabitatPatch &patch)
+{
+    const int center = area.x1 + patch.x;
+    const int base = area.y1 + patch.base_y;
+    const float growth = patch.growth * (patch.size_percent * 0.01f);
+    const auto scale = [growth](float position) {
+        return static_cast<int>(position * growth + (position < 0 ? -0.5f : 0.5f));
+    };
+    const lv_area_t bounds{area.x1, static_cast<lv_coord_t>(base - scale(60) - 3),
+                           area.x2, static_cast<lv_coord_t>(base + 2)};
+    if (!_lv_area_is_on(&bounds, ctx->clip_area))
+    {
+        return;
+    }
+
+    lv_draw_rect_dsc_t brush;
+    lv_draw_rect_dsc_init(&brush);
+    brush.radius = LV_RADIUS_CIRCLE;
+    if (patch.rootOnly())
+    {
+        drawBlock(ctx, brush, 0x64545b, center - 2, base - 1, 5, 3);
+        return;
+    }
+
+    // Two staggered heads share a short, forked skeleton on the rock.
+    drawBlock(ctx, brush, 0x463c45, center - scale(8), base - scale(4),
+              std::max(3, scale(18)), std::max(2, scale(5)));
+    drawBlock(ctx, brush, 0x756068, center - scale(6), base - scale(12),
+              std::max(2, scale(7)), std::max(3, scale(14)));
+    drawBlock(ctx, brush, 0x66535e, center + scale(5), base - scale(15),
+              std::max(2, scale(6)), std::max(3, scale(14)));
+    drawBlock(ctx, brush, 0x998075, center - scale(4), base - scale(7),
+              1, std::max(1, scale(5)));
+    drawBlock(ctx, brush, 0x6f3d55, center - scale(14), base - scale(14),
+              std::max(3, scale(17)), std::max(2, scale(5)));
+    drawBlock(ctx, brush, 0x644055, center + scale(3), base - scale(17),
+              std::max(3, scale(13)), std::max(2, scale(5)));
+
+    struct Tentacle
+    {
+        int8_t root_x;
+        uint8_t root_height;
+        int8_t tip_x;
+        uint8_t tip_height;
+        int8_t bow;
+        int8_t phase;
+    };
+    constexpr Tentacle tentacles[] = {
+        {5, 15, 14, 44, 5, -11}, {6, 15, 24, 38, 7, 16},
+        {10, 14, 33, 30, 9, 32}, {13, 13, 33, 23, 8, 46},
+        {8, 15, 7, 49, 1, -28}, {11, 15, 23, 48, 5, 6},
+        {-12, 11, -29, 24, -6, 32}, {-11, 13, -25, 36, -8, 49},
+        {-9, 13, -19, 47, -9, 25}, {-6, 14, -10, 54, -4, -6},
+        {-4, 13, 3, 55, 5, 4}, {-2, 12, 14, 39, 10, 20},
+        {-8, 12, -14, 32, -1, -17}, {-3, 11, 5, 28, 7, 43},
+    };
+    constexpr uint32_t colors[][5] = {
+        {0x624354, 0x9c5736, 0xc77d36, 0xdb9c49, 0xe4ad5d},
+        {0x754151, 0xb96838, 0xe78d38, 0xffb64d, 0xffd783},
+    };
+    const int current_phase = (scene_time % 3950U) * 360U / 3950U;
+    const int flicker_phase = (scene_time % 1620U) * 360U / 1620U;
+    const float current = lv_trigo_sin(current_phase) * (10.5f / LV_TRIGO_SIN_MAX);
+    lv_draw_line_dsc_t stroke;
+    lv_draw_line_dsc_init(&stroke);
+    stroke.round_end = 1;
+
+    const unsigned stride = growth < 0.35f ? 2 : 1;
+    for (unsigned i = 0; i < sizeof(tentacles) / sizeof(tentacles[0]); i += stride)
+    {
+        const auto &tentacle = tentacles[i];
+        const bool front = i >= 6;
+        const auto &ramp = colors[front];
+        const float flicker = lv_trigo_sin(flicker_phase + tentacle.phase * 2) * (2.5f / LV_TRIGO_SIN_MAX);
+        const float curve = tentacle.bow + current * 0.18f;
+        // The water reaches the tips a little later than the middle of each tentacle.
+        const float drift = patch.lean + flicker +
+                            lv_trigo_sin(current_phase - 36 + tentacle.phase / 3) * (13.0f / LV_TRIGO_SIN_MAX);
+        const float lift = lv_trigo_sin(current_phase + 60 + tentacle.phase) * (2.7f / LV_TRIGO_SIN_MAX);
+        lv_point_t previous{static_cast<lv_coord_t>(center + scale(tentacle.root_x)),
+                            static_cast<lv_coord_t>(base - scale(tentacle.root_height))};
+        for (unsigned segment = 0; segment < sizeof(ramp) / sizeof(ramp[0]); ++segment)
+        {
+            const float progress = (segment + 1) * 0.2f;
+            const float progress_squared = progress * progress;
+            const float x = tentacle.root_x + (tentacle.tip_x - tentacle.root_x) * progress +
+                            4.0f * curve * (progress - progress_squared) + drift * progress_squared;
+            const float rise = tentacle.root_height + (tentacle.tip_height - tentacle.root_height) * progress +
+                               lift * progress_squared;
+            const lv_point_t next{static_cast<lv_coord_t>(center + scale(x)),
+                                  static_cast<lv_coord_t>(base - scale(rise))};
+            stroke.color = lv_color_hex(ramp[segment]);
+            stroke.width = std::max(1, scale(segment < 2 ? 4 : 3));
+            lv_draw_line(ctx, &stroke, &previous, &next);
+            previous = next;
+        }
+        if (growth >= 0.20f)
+        {
+            const int tip_width = std::max(2, scale(front ? 4 : 3));
+            drawBlock(ctx, brush, front ? 0xa8edd7 : 0x75bcb9,
+                      previous.x - tip_width / 2, previous.y - 1, tip_width, tip_width);
+            if (front && tip_width >= 3)
+            {
+                drawBlock(ctx, brush, 0xe5ffe1, previous.x, previous.y - 1, 1, 1);
             }
         }
     }
@@ -597,6 +800,35 @@ void drawBubbles(lv_draw_ctx_t *ctx, const lv_area_t &area)
     }
 }
 
+void drawBottomDwellers(lv_draw_ctx_t *ctx, const lv_area_t &area, bool on_reef)
+{
+    lv_draw_rect_dsc_t shadow;
+    lv_draw_rect_dsc_init(&shadow);
+    shadow.radius = LV_RADIUS_CIRCLE;
+    shadow.bg_opa = LV_OPA_40;
+    for (const auto &animal : tank.bottom_dwellers)
+    {
+        if (!animal.visible() || (animal.feet_y < aquarium::bottom_sand_y) != on_reef)
+        {
+            continue;
+        }
+        const int width = animal.pixelWidth();
+        const int height = animal.pixelHeight();
+        const int left = area.x1 + static_cast<int>(animal.x) - width / 2;
+        const int feet = area.y1 + static_cast<int>(animal.feet_y);
+        lv_area_t bounds;
+        lv_area_set(&bounds, left, feet - height + 1, left + width - 1, feet);
+        if (on_reef)
+        {
+            drawBlock(ctx, shadow, 0x11151b, left + width / 4, feet - 1, width / 2, 3);
+        }
+        if (!realistic_scene.drawBottomDweller(ctx, bounds, animal.species, animal.faces_right))
+        {
+            aquarium::drawBottomDweller(ctx, bounds, animal.species, animal.faces_right, animal.moving, scene_time);
+        }
+    }
+}
+
 void drawTank(lv_event_t *event)
 {
     lv_area_t area;
@@ -633,7 +865,10 @@ void drawTank(lv_event_t *event)
     {
         drawReefImage(ctx, area, aquarium_reef, 58, 138);
     }
+    // Let reef climbers pass behind the fish swimming in front of the rocks.
+    drawBottomDwellers(ctx, area, true);
     drawSoftCoral(ctx, brush, area, false);
+    drawTorchCoral(ctx, area, tank.habitat[aquarium::torch_coral_index]);
     drawBubbles(ctx, area);
 
     for (unsigned index = 0; index < aquarium::fish_capacity; ++index)
@@ -649,23 +884,7 @@ void drawTank(lv_event_t *event)
         drawReefImage(ctx, area, aquarium_foreground_rocks, 32, 201);
     }
 
-    for (const auto &animal : tank.bottom_dwellers)
-    {
-        if (!animal.visible())
-        {
-            continue;
-        }
-        const int width = animal.pixelWidth();
-        const int height = animal.pixelHeight();
-        const int left = area.x1 + static_cast<int>(animal.x) - width / 2;
-        const int feet = area.y1 + static_cast<int>(animal.feet_y);
-        lv_area_t bounds;
-        lv_area_set(&bounds, left, feet - height + 1, left + width - 1, feet);
-        if (!realistic_scene.drawBottomDweller(ctx, bounds, animal.species, animal.faces_right))
-        {
-            aquarium::drawBottomDweller(ctx, bounds, animal.species, animal.faces_right, animal.moving, scene_time);
-        }
-    }
+    drawBottomDwellers(ctx, area, false);
     drawSeaweed(ctx, brush, area, true);
     drawSoftCoral(ctx, brush, area, true);
 
@@ -726,7 +945,7 @@ void refreshPicker()
                           count, aquarium::fish_capacity);
     lv_label_set_text_static(picker_controls, count == aquarium::fish_capacity
                                                 ? u8"鱼缸已满  左右切换"
-                                                : u8"左右切换  前倾添加");
+                                                : u8"左右切换  后倾添加");
     lv_obj_clear_flag(picker, LV_OBJ_FLAG_HIDDEN);
     lv_obj_invalidate(picker);
 }
@@ -747,12 +966,12 @@ void updateResetGesture(const ImuAction &motion, uint32_t now, uint32_t sample_g
         return;
     }
 
-    if (reset_gesture == ResetGesture::Holding && sample_gap > reset_sample_gap_ms)
+    if (reset_gesture == ResetGesture::Holding && sample_gap > max_motion_sample_gap_ms)
     {
         reset_gesture = ResetGesture::Idle;
         lv_obj_add_flag(reset_message, LV_OBJ_FLAG_HIDDEN);
     }
-    const int threshold = reset_gesture == ResetGesture::Holding ? right_hold_threshold : right_tilt_threshold;
+    const int threshold = reset_gesture == ResetGesture::Holding ? held_tilt_threshold : tilt_threshold;
     if (roll <= threshold || roll <= std::abs(motion.v_ax))
     {
         if (reset_gesture == ResetGesture::Holding)
@@ -773,10 +992,12 @@ void updateResetGesture(const ImuAction &motion, uint32_t now, uint32_t sample_g
     if (held >= reset_hold_ms)
     {
         tank.resetWithRandomFish(esp_random());
+        resetFishTurns();
         saveTank(now);
         shake_detector = {};
         picker_open = false;
-        pending_tilt = UNKNOWN;
+        picker_tilt.direction = UNKNOWN;
+        forward_pending = false;
         selected_species = aquarium::Species::NeonTetra;
         refreshPicker();
         lv_label_set_text_static(reset_message, u8"已重置  4条鱼");
@@ -796,43 +1017,67 @@ void updateResetGesture(const ImuAction &motion, uint32_t now, uint32_t sample_g
     }
 }
 
-void updatePicker(ACTIVE_TYPE action, uint32_t now)
+void updatePickerSelection(const ImuAction &motion, uint32_t now, uint32_t sample_gap)
 {
-    const bool forward = picker_open && action == UP && !forward_latched;
-    const bool sideways = !side_latched && (action == TURN_LEFT || (picker_open && action == TURN_RIGHT));
-    if (!forward && !sideways)
+    const int roll = std::abs(motion.v_ay);
+    const ACTIVE_TYPE direction = motion.v_ay > 0 ? TURN_LEFT : TURN_RIGHT;
+    const int threshold = direction == picker_tilt.direction ? held_tilt_threshold : tilt_threshold;
+    if (roll <= threshold || roll <= std::abs(motion.v_ax) || (!picker_open && direction == TURN_RIGHT))
+    {
+        picker_tilt.direction = UNKNOWN;
+        return;
+    }
+
+    if (picker_open)
+    {
+        picker_used_at = now;
+    }
+    if (direction != picker_tilt.direction || sample_gap > max_motion_sample_gap_ms)
+    {
+        picker_tilt = {direction, now, picker_confirm_ms};
+        return;
+    }
+    if (now - picker_tilt.since < picker_tilt.wait_ms)
     {
         return;
     }
 
-    // Two consecutive IMU action samples keep feed shakes from selecting fish.
-    if (pending_tilt != action || now - pending_tilt_at > 320)
+    const bool first_step = picker_tilt.wait_ms == picker_confirm_ms;
+    picker_tilt.since = now;
+    picker_tilt.wait_ms = first_step ? picker_repeat_delay_ms : picker_repeat_ms;
+    if (picker_open)
     {
-        pending_tilt = action;
-        pending_tilt_at = now;
-        return;
+        const unsigned step = direction == TURN_RIGHT ? 1 : species_count - 1;
+        selected_species = static_cast<aquarium::Species>(
+            (static_cast<unsigned>(selected_species) + step) % species_count);
     }
-
-    pending_tilt = UNKNOWN;
+    picker_open = true;
     picker_used_at = now;
-    if (forward)
+    refreshPicker();
+}
+
+void updatePickerAddition(ACTIVE_TYPE action, uint32_t now)
+{
+    if (!picker_open || action != UP || forward_latched)
     {
-        forward_latched = true;
-        if (tank.addFish(selected_species))
-        {
-            saveTank(now);
-        }
+        return;
     }
-    else
+
+    // Two forward action samples keep a feed shake from adding a fish.
+    if (!forward_pending || now - pending_forward_at > max_motion_sample_gap_ms)
     {
-        side_latched = true;
-        if (picker_open)
-        {
-            const unsigned step = action == TURN_RIGHT ? 1 : species_count - 1;
-            selected_species = static_cast<aquarium::Species>(
-                (static_cast<unsigned>(selected_species) + step) % species_count);
-        }
-        picker_open = true;
+        forward_pending = true;
+        pending_forward_at = now;
+        return;
+    }
+
+    forward_pending = false;
+    forward_latched = true;
+    picker_used_at = now;
+    if (tank.addFish(selected_species))
+    {
+        updateFishTurns(0);
+        saveTank(now);
     }
     refreshPicker();
 }
@@ -851,13 +1096,14 @@ int aquariumInit(AquariumMode mode)
     }
 
     loadTank(esp_random());
+    resetFishTurns();
     shake_detector = {};
     started_at = last_frame_at = last_save_at = millis();
     scene_time = 0;
     bubble_seed = esp_random();
-    pending_tilt = UNKNOWN;
+    picker_tilt = {UNKNOWN, 0, picker_confirm_ms};
     selected_species = aquarium::Species::NeonTetra;
-    picker_open = forward_latched = side_latched = false;
+    picker_open = forward_latched = forward_pending = false;
     reset_gesture = ResetGesture::Idle;
 
     lv_obj_t *page = lv_obj_create(nullptr);
@@ -935,7 +1181,8 @@ void aquariumProcess(AppController *sys, const ImuAction *action)
         if (picker_open)
         {
             picker_open = false;
-            pending_tilt = UNKNOWN;
+            picker_tilt.direction = UNKNOWN;
+            forward_pending = false;
             refreshPicker();
         }
         else
@@ -947,11 +1194,13 @@ void aquariumProcess(AppController *sys, const ImuAction *action)
 
     const uint32_t now = millis();
     const uint32_t elapsed = now - last_frame_at;
-    if (elapsed >= frame_interval_ms)
+    const bool frame_due = elapsed >= frame_interval_ms;
+    if (frame_due)
     {
         last_frame_at = now;
         scene_time = now - started_at;
         const bool population_changed = tank.update(elapsed / 1000.0f);
+        updateFishTurns(elapsed);
         if (population_changed || now - last_save_at >= checkpoint_interval_ms)
         {
             saveTank(now);
@@ -962,41 +1211,42 @@ void aquariumProcess(AppController *sys, const ImuAction *action)
         {
             ImuAction motion = {};
             mpu.getVirtureMotion6(&motion);
-            updateResetGesture(motion, now, elapsed);
+            if (!picker_open || reset_gesture == ResetGesture::WaitForUpright)
+            {
+                updateResetGesture(motion, now, elapsed);
+            }
             if (std::abs(motion.v_ax) <= neutral_tilt_threshold)
             {
-                forward_latched = false;
-                if (pending_tilt == UP)
-                {
-                    pending_tilt = UNKNOWN;
-                }
-            }
-            if (std::abs(motion.v_ay) <= neutral_tilt_threshold)
-            {
-                side_latched = false;
-                if (pending_tilt == TURN_LEFT || pending_tilt == TURN_RIGHT)
-                {
-                    pending_tilt = UNKNOWN;
-                }
+                forward_latched = forward_pending = false;
             }
             if (shake_detector.sample(motion.v_ax, motion.v_ay, motion.v_az, now) && tank.feed())
             {
                 rgb_flash(0, 245, 200);
             }
+            updatePickerSelection(motion, now, elapsed);
         }
         const bool picker_expired = picker_open && now - picker_used_at >= picker_timeout_ms;
         if (picker_expired)
         {
             picker_open = false;
+            picker_tilt.direction = UNKNOWN;
+            forward_pending = false;
         }
         if (picker_expired || (picker_open && population_changed))
         {
             refreshPicker();
         }
-        lv_obj_invalidate(viewport);
     }
 
-    updatePicker(action->active, now);
+    updatePickerAddition(action->active, now);
+    if (frame_due)
+    {
+        // Present the updated positions without waiting for the LVGL refresh timer.
+        AIO_LVGL_OPERATE_LOCK(
+            lv_obj_invalidate(viewport);
+            lv_refr_now(lv_obj_get_disp(viewport));
+        )
+    }
     vTaskDelay(pdMS_TO_TICKS(5));
 }
 

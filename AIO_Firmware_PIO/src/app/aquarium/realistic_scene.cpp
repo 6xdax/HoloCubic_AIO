@@ -39,6 +39,29 @@ uint8_t *readFixedAsset(fs::FS &storage, const char *path, std::size_t size)
     return readPixels(file, size);
 }
 
+// The 120-pixel texture is enlarged by duplicating each RGB565 pixel.
+void copyWaterRow(lv_color_t *destination, const uint8_t *source, int first_x, int last_x)
+{
+    int x = first_x;
+    const uint8_t *pixel = source + (x / water_scale) * 2;
+    if (x % water_scale != 0)
+    {
+        destination++->full = readLe16(pixel);
+        pixel += 2;
+        ++x;
+    }
+    for (; x + 1 <= last_x; x += water_scale, destination += water_scale, pixel += 2)
+    {
+        const uint16_t color = readLe16(pixel);
+        destination[0].full = color;
+        destination[1].full = color;
+    }
+    if (x <= last_x)
+    {
+        destination->full = readLe16(pixel);
+    }
+}
+
 struct DrawTarget
 {
     lv_area_t visible;
@@ -77,6 +100,20 @@ bool clipTarget(lv_draw_ctx_t *ctx, const lv_area_t &bounds, DrawTarget &target,
     target.first = static_cast<lv_color_t *>(ctx->buf) +
                    (target.visible.y1 - buffer.y1) * target.stride + (target.visible.x1 - buffer.x1);
     return true;
+}
+
+inline void blendSpritePixel(const uint8_t *pixel, lv_opa_t opacity, lv_color_t &destination)
+{
+    // LVGL quantizes the fast RGB565 blend factor to multiples of 1/32.
+    constexpr unsigned transparent_alpha = LV_COLOR_MIX_ROUND_OFS == 0 ? 3u : 0u;
+    constexpr unsigned opaque_alpha = LV_COLOR_MIX_ROUND_OFS == 0 ? 252u : 255u;
+    const unsigned alpha = opacity == LV_OPA_COVER ? pixel[2] : (pixel[2] * opacity + 127) / 255;
+    if (alpha > transparent_alpha)
+    {
+        lv_color_t color;
+        color.full = readLe16(pixel);
+        destination = alpha >= opaque_alpha ? color : lv_color_mix(color, destination, alpha);
+    }
 }
 
 lv_area_t fitSprite(const lv_area_t &bounds, const texture::Sprite &sprite, bool at_bottom)
@@ -135,7 +172,7 @@ bool RealisticScene::open(fs::FS &storage, const char *directory)
         texture::path(path, directory, texture::first_fish + i);
         loadOverride(storage, path, texture::fish_sprites[i], fish_[i], bytes_left);
     }
-    for (unsigned i = 0; i < static_cast<unsigned>(HabitatSpecies::Count); ++i)
+    for (unsigned i = 0; i < texture::habitat_texture_count; ++i)
     {
         texture::path(path, directory, texture::first_habitat + i);
         loadOverride(storage, path, texture::habitat_sprites[i], habitat_[i], bytes_left);
@@ -205,23 +242,56 @@ void RealisticScene::drawBackdrop(lv_draw_ctx_t *ctx, const lv_area_t &area, con
         return;
     }
 
-    // Anchor the 2x sampling to the viewport so clipped strips line up.
-    const int right = std::min<int>(target.visible.x2, area.x1 + water_side * water_scale - 1);
+    // Reuse each expanded row for both display rows, including clipped strips.
+    const int first_x = target.visible.x1 - area.x1;
+    const int last_x = std::min<int>(target.visible.x2 - area.x1, water_side * water_scale - 1);
     const int bottom = std::min<int>(target.visible.y2, area.y1 + water_side * water_scale - 1);
-    for (int y = target.visible.y1; y <= bottom; ++y)
+    if (last_x < first_x)
     {
-        const int source_y = (y - area.y1) / water_scale;
+        return;
+    }
+
+    for (int y = target.visible.y1; y <= bottom;)
+    {
+        const int local_y = y - area.y1;
+        const int source_y = local_y / water_scale;
         const uint8_t *source = water_ + source_y * water_side * 2;
-        const uint8_t *mask_row = mask != nullptr ? mask + source_y * mask_stride : nullptr;
         lv_color_t *destination = target.row(y);
-        for (int x = target.visible.x1; x <= right; ++x, ++destination)
+        const bool repeat_row = local_y % water_scale == 0 && y < bottom;
+
+        if (mask == nullptr)
         {
-            const int source_x = (x - area.x1) / water_scale;
-            if (mask_row == nullptr || (mask_row[source_x / 8] & (1u << (source_x % 8))) != 0)
+            copyWaterRow(destination, source, first_x, last_x);
+            if (repeat_row)
             {
-                destination->full = readLe16(source + source_x * 2);
+                std::memcpy(destination + target.stride, destination,
+                            (last_x - first_x + 1) * sizeof(lv_color_t));
             }
         }
+        else
+        {
+            const uint8_t *mask_row = mask + source_y * mask_stride;
+            for (int source_x = first_x / water_scale; source_x <= last_x / water_scale; ++source_x)
+            {
+                if ((mask_row[source_x / 8] & (1u << (source_x % 8))) == 0)
+                {
+                    continue;
+                }
+
+                const uint16_t color = readLe16(source + source_x * 2);
+                const int first = std::max(first_x, source_x * water_scale) - first_x;
+                const int last = std::min(last_x, source_x * water_scale + water_scale - 1) - first_x;
+                for (int offset = first; offset <= last; ++offset)
+                {
+                    destination[offset].full = color;
+                    if (repeat_row)
+                    {
+                        destination[target.stride + offset].full = color;
+                    }
+                }
+            }
+        }
+        y += repeat_row ? water_scale : 1;
     }
 }
 
@@ -282,14 +352,7 @@ void RealisticScene::drawSprite(lv_draw_ctx_t *ctx, const lv_area_t &bounds, con
 
             const int column = (facing_x * sprite.width + sprite.width / 2) / draw_width;
             const uint8_t *pixel = row + column * sprite_pixel_bytes;
-            const unsigned alpha = (pixel[2] * opacity + 127) / 255;
-            if (alpha == 0)
-            {
-                continue;
-            }
-            lv_color_t color;
-            color.full = readLe16(pixel);
-            *destination = alpha == LV_OPA_COVER ? color : lv_color_mix(color, *destination, alpha);
+            blendSpritePixel(pixel, opacity, *destination);
         }
     }
 }
@@ -297,13 +360,19 @@ void RealisticScene::drawSprite(lv_draw_ctx_t *ctx, const lv_area_t &bounds, con
 bool RealisticScene::drawFish(lv_draw_ctx_t *ctx, const lv_area_t &bounds, Species species, bool faces_right,
                              uint32_t phase_ms, lv_opa_t opacity) const
 {
+    return drawFish(ctx, bounds, bounds, species, {0, 100, faces_right}, phase_ms, opacity);
+}
+
+bool RealisticScene::drawFish(lv_draw_ctx_t *ctx, const lv_area_t &bounds, const lv_area_t &viewport,
+                             Species species, const FishPose &pose, uint32_t phase_ms, lv_opa_t opacity) const
+{
     const unsigned index = static_cast<unsigned>(species);
     if (!active() || index >= static_cast<unsigned>(Species::Count))
     {
         return false;
     }
 
-    if (lv_area_get_width(&bounds) <= 0 || lv_area_get_height(&bounds) <= 0)
+    if (opacity == LV_OPA_TRANSP || lv_area_get_width(&bounds) <= 0 || lv_area_get_height(&bounds) <= 0)
     {
         return true;
     }
@@ -311,14 +380,26 @@ bool RealisticScene::drawFish(lv_draw_ctx_t *ctx, const lv_area_t &bounds, Speci
     const auto sprite = fish_[index].withFallback(texture::fish_sprites[index]);
     const lv_area_t fitted = fitSprite(bounds, sprite, false);
     constexpr int tail_wave[] = {0, 1, 0, -1};
-    drawSprite(ctx, fitted, sprite, faces_right, tail_wave[(phase_ms / 125) % 4], 0, opacity);
+    const int tail_shift = tail_wave[(phase_ms / 125) % 4];
+    if (pose.level())
+    {
+        drawSprite(ctx, fitted, sprite, pose.faces_right, tail_shift, 0, opacity);
+    }
+    else
+    {
+        const auto projection = projectFish(fitted, viewport, pose);
+        drawProjectedFish(ctx, projection, sprite.width, sprite.height, tail_shift,
+            [&](int x, int y, lv_color_t &destination) {
+                blendSpritePixel(sprite.pixels + (y * sprite.width + x) * sprite_pixel_bytes, opacity, destination);
+            });
+    }
     return true;
 }
 
 bool RealisticScene::drawHabitat(lv_draw_ctx_t *ctx, const lv_area_t &bounds, HabitatSpecies species, int sway) const
 {
     const unsigned index = static_cast<unsigned>(species);
-    if (!active() || index >= static_cast<unsigned>(HabitatSpecies::Count))
+    if (!active() || index >= texture::habitat_texture_count)
     {
         return false;
     }

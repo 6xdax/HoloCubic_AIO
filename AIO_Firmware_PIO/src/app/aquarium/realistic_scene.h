@@ -2,6 +2,7 @@
 #define AQUARIUM_REALISTIC_SCENE_H
 
 #include "realistic_assets.h"
+#include "aquarium_fish_draw.h"
 #include "lvgl.h"
 
 #include <cstddef>
@@ -31,6 +32,8 @@ public:
     // Sources face right and are aspect-fitted inside bounds.
     bool drawFish(lv_draw_ctx_t *ctx, const lv_area_t &bounds, Species species, bool faces_right,
                   uint32_t phase_ms, lv_opa_t opacity) const;
+    bool drawFish(lv_draw_ctx_t *ctx, const lv_area_t &bounds, const lv_area_t &viewport, Species species,
+                  const FishPose &pose, uint32_t phase_ms, lv_opa_t opacity) const;
     // Sway moves the tip by up to a quarter of the width. The bottom stays anchored.
     bool drawHabitat(lv_draw_ctx_t *ctx, const lv_area_t &bounds, HabitatSpecies species, int sway) const;
     bool drawBottomDweller(lv_draw_ctx_t *ctx, const lv_area_t &bounds,
@@ -58,7 +61,7 @@ private:
     uint8_t *water_ = nullptr;
     uint8_t *rock_mask_ = nullptr;
     CachedSprite fish_[static_cast<unsigned>(Species::Count)] = {};
-    CachedSprite habitat_[static_cast<unsigned>(HabitatSpecies::Count)] = {};
+    CachedSprite habitat_[texture::habitat_texture_count] = {};
 };
 }
 
