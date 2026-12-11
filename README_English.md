@@ -33,13 +33,11 @@ _**Welcome to AIO internal test QQ discussion group**_
 6. Provide web files to upload to SD card (including deletion), without unplugging SD to update pictures.
 7. Provide a complete set of upper computer software and open source upper computer source code. Https://github.com/ClimbSnail/HoloCubic_AIO_Tool 
 
-This 14-second GIF was rendered offscreen by the latest AIO firmware. Fish chase each other and swim through gaps in the blue-lit reef. A clownfish carries a food pellet to its anemone.
+These offscreen captures show the AIO realistic and pixel aquariums at the display's native 240 × 240 resolution.
 
-![Fish interacting around the blue-lit reef in AIO](Docs/media/reef-interactions.gif)
-
-This 30-second demo shows the realistic reef, crabs climbing the rocks, the fish picker, and feeding in the pixel aquarium. It captures the AIO firmware running offscreen with simulated gestures.
-
-https://github.com/user-attachments/assets/d80bdcfe-1896-46d4-8248-6e3e5755dff3
+| Swimming through the reef | Feeding the anemone | Picking a pixel fish |
+| :---: | :---: | :---: |
+| ![Fish pass in front of and behind the blue-lit reef](Docs/media/aquarium-reef-passage.gif) | ![A clownfish carries food to its bubble-tip anemone](Docs/media/aquarium-anemone-feeding.gif) | ![Simulated tilts cycle through pixel fish previews](Docs/media/aquarium-pixel-picker.gif) |
 
 ### This firmware designs a set of low coupling framework, which is more conducive to the realization of multi-functions 
 Bilibili function operation demonstration video link https://www.bilibili.com/video/BV1wS4y1R7YF/
