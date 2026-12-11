@@ -12,9 +12,12 @@ namespace
 constexpr float food_shelf = height - 4.0f;
 constexpr float food_sink_speed = 19.0f;
 constexpr float food_bottom_lifetime = 28.0f;
+constexpr float clownfish_mouth_fraction = 0.39f;
 constexpr float growth_per_meal = 14.0f;
 constexpr float fullness_per_meal = 0.44f;
 constexpr float hungry_threshold = 0.50f;
+constexpr float donation_satiety = 0.78f;
+constexpr float reef_refuge_seconds = 1.5f;
 constexpr float underfed_threshold = 0.44f;
 constexpr float forage_hunger = 0.30f;
 constexpr float forage_relief = 6.0f;
@@ -231,11 +234,37 @@ SwimBounds boundsFor(const Fish &fish)
             fish_height / 2 + 1, height - (fish_height + 1) / 2 - 1};
 }
 
-float swimTargetX(const Fish &fish, const SwimBounds &bounds, float dx, float dy, bool following_food)
+enum class Steering
+{
+    Cruise,
+    Forage,
+    Waypoint,
+    Escape
+};
+
+bool escaping(const Fish &fish)
+{
+    return fish.activity == FishActivity::Dart || fish.activity == FishActivity::Hide;
+}
+
+float distanceSquared(float dx, float dy)
+{
+    return dx * dx + dy * dy;
+}
+
+bool near(const Fish &fish, float x, float y, float radius)
+{
+    return distanceSquared(fish.x - x, fish.y - y) <= radius * radius;
+}
+
+float swimTargetX(const Fish &fish, const SwimBounds &bounds, float dx, float dy, Steering steering)
 {
     const float climb = std::abs(dy);
     const float rise = std::min(1.0f, climb / 160.0f);
-    const float slope = following_food ? 0.46f + 0.54f * rise * rise : 0.24f + 0.56f * rise * rise;
+    const bool foraging = steering == Steering::Forage;
+    const bool directed = steering == Steering::Waypoint || steering == Steering::Escape;
+    const float slope = directed ? 0.85f :
+        foraging ? 0.46f + 0.54f * rise * rise : 0.24f + 0.56f * rise * rise;
     const float run = climb / slope;
     if (std::abs(dx) >= run)
     {
@@ -243,7 +272,7 @@ float swimTargetX(const Fish &fish, const SwimBounds &bounds, float dx, float dy
     }
 
     // Use a broad turn to gain height when the target is almost directly above or below.
-    const float turn_band = (following_food ? 8.0f : 13.0f) + std::min(12.0f, climb * 0.08f);
+    const float turn_band = directed ? 3.0f : (foraging ? 8.0f : 13.0f) + std::min(12.0f, climb * 0.08f);
     bool right = std::abs(dx) > turn_band ? dx > 0.0f : fish.steering_right;
     const float turn_room = 4.0f + std::abs(fish.vx) * 0.18f;
     if (fish.x - bounds.left < turn_room)
@@ -255,6 +284,104 @@ float swimTargetX(const Fish &fish, const SwimBounds &bounds, float dx, float dy
         right = false;
     }
     return right ? run : -run;
+}
+
+void moveFish(Fish &fish, const SwimBounds &bounds, float x, float y, float speed, float seconds, Steering steering)
+{
+    bounds.keepInside(x, y);
+    const float dy = y - fish.y;
+    const float dx = swimTargetX(fish, bounds, x - fish.x, dy, steering);
+    const float braking_distance = steering == Steering::Waypoint ? 15.0f : 8.0f;
+    const float scale = speed / std::max(braking_distance, std::sqrt(distanceSquared(dx, dy)));
+    const float lateral_speed = std::abs(dx * scale);
+    const bool fleeing = steering == Steering::Escape;
+    fish.turn_hold_seconds = std::max(0.0f, fish.turn_hold_seconds - seconds);
+    bool turn_right = fish.steering_right;
+    if (fish.x <= bounds.left + 3.0f)
+    {
+        turn_right = true;
+    }
+    else if (fish.x >= bounds.right - 3.0f)
+    {
+        turn_right = false;
+    }
+    else if ((fleeing || fish.turn_hold_seconds == 0.0f) && lateral_speed > 2.0f)
+    {
+        turn_right = dx > 0.0f;
+    }
+    if (turn_right != fish.steering_right)
+    {
+        // Let a reversal finish before accepting another unless the fish is escaping.
+        fish.steering_right = turn_right;
+        fish.turn_hold_seconds = 1.10f;
+    }
+
+    const float target_vx = fish.steering_right ? lateral_speed : -lateral_speed;
+    const float lateral_response = fleeing ? 9.0f : fish.steering_right == fish.faces_right ? 4.0f : 2.2f;
+    fish.vx += (target_vx - fish.vx) * lateral_response * seconds;
+    fish.vy += (dy * scale - fish.vy) * (4.0f * seconds);
+    const float previous_x = fish.x;
+    const float previous_y = fish.y;
+    fish.x = clamp(previous_x + fish.vx * seconds, bounds.left, bounds.right);
+    const float horizontal_travel = fish.x - previous_x;
+    const float rise_limit = std::abs(horizontal_travel); // Equal horizontal and vertical travel is 45 degrees.
+    const float target_y = clamp(previous_y + fish.vy * seconds, bounds.top, bounds.bottom);
+    fish.y = previous_y + clamp(target_y - previous_y, -rise_limit, rise_limit);
+    // Round toward the previous position if float rounding would exceed the rise limit.
+    if (std::abs(fish.y - previous_y) > rise_limit)
+    {
+        fish.y = ::nextafterf(fish.y, previous_y);
+    }
+    fish.vx = horizontal_travel / seconds;
+    fish.vy = clamp((fish.y - previous_y) / seconds, -std::abs(fish.vx), std::abs(fish.vx));
+    if (std::abs(fish.vx) > 3.0f)
+    {
+        fish.faces_right = fish.vx > 0.0f;
+    }
+}
+
+constexpr BottomWaypoint reef_passage[] = {
+    {reef_openings[0].x - reef_openings[0].half_width - 15, reef_openings[0].y + 8},
+    {reef_openings[0].x, reef_openings[0].y},
+    {reef_openings[1].x, reef_openings[1].y},
+    {reef_openings[1].x + reef_openings[1].half_width + 12, reef_openings[1].y - 9},
+};
+
+BottomWaypoint closestShelter(const Fish &fish)
+{
+    // Shelter is beneath the openings so a fish can disappear behind the rock face.
+    constexpr BottomWaypoint left = {reef_openings[0].x, reef_openings[0].y + reef_openings[0].half_height + 4};
+    constexpr BottomWaypoint right = {reef_openings[1].x, reef_openings[1].y + reef_openings[1].half_height + 4};
+    return distanceSquared(fish.x - left.x, fish.y - left.y) < distanceSquared(fish.x - right.x, fish.y - right.y)
+        ? left : right;
+}
+
+bool leadsPlay(FishActivity activity)
+{
+    return activity == FishActivity::PlayLead || activity == FishActivity::PlayHide;
+}
+
+bool approachAnemone(Fish &fish, const SwimBounds &bounds, float speed, float seconds)
+{
+    const float nose_offset = fish.pixelWidth() * clownfish_mouth_fraction;
+    const float contact_x = anemone_x - nose_offset;
+    const float staging_x = contact_x - 22.0f;
+    if (fish.activity_step == 0)
+    {
+        // Approach from the open side of the anemone so the fish brings its mouth to the disk.
+        if ((fish.x <= contact_x - 9.0f && std::abs(fish.y - anemone_y) <= 5.0f) ||
+            near(fish, staging_x, anemone_y, 5.0f))
+        {
+            fish.activity_step = 1;
+        }
+        else
+        {
+            moveFish(fish, bounds, staging_x, anemone_y, speed, seconds, Steering::Waypoint);
+            return false;
+        }
+    }
+    moveFish(fish, bounds, contact_x + 2.0f, anemone_y, speed * 0.70f, seconds, Steering::Waypoint);
+    return fish.faces_right && near(fish, contact_x, anemone_y, 5.0f);
 }
 
 uint16_t toTenths(float seconds)
@@ -361,6 +488,7 @@ void Tank::clear(uint32_t seed)
 {
     random_state = seed;
     recruitment_seconds = 0.0f;
+    anemone_feed_seconds = 0.0f;
     for (Fish &swimmer : fish)
     {
         swimmer = {};
@@ -398,7 +526,298 @@ void Tank::chooseCruiseDestination(Fish &fish)
     const float room = right ? bounds.right - fish.x : fish.x - bounds.left;
     const float span = randomBetween(room * 0.66f, room);
     fish.destination_x = fish.x + (right ? span : -span);
-    fish.destination_y = clamp(fish.y + span * randomBetween(-0.30f, 0.30f), bounds.top, bounds.bottom);
+    // Give deep fish a gentle climb while leaving both directions available.
+    const float depth = (fish.y - bounds.top) / (bounds.bottom - bounds.top);
+    const float bias = 0.32f * std::max(0.0f, depth - 0.42f);
+    const float slope = randomBetween(-0.30f, 0.30f - bias);
+    fish.destination_y = clamp(fish.y + span * slope, bounds.top, bounds.bottom);
+}
+
+void Tank::resumeCruise(Fish &swimmer)
+{
+    const bool leaving_habitat = swimmer.layer != FishLayer::OpenWater ||
+        (swimmer.activity == FishActivity::PlayChase && swimmer.y > 156.0f);
+    swimmer.activity = FishActivity::Cruise;
+    swimmer.activity_step = 0;
+    swimmer.layer = FishLayer::OpenWater;
+    swimmer.activity_seconds = randomBetween(4.0f, 8.0f);
+    chooseCruiseDestination(swimmer);
+    if (leaving_habitat && !swimmer.carrying_food)
+    {
+        // Take an ascending leg away from the reef before returning to free cruising.
+        const float run = std::abs(swimmer.destination_x - swimmer.x);
+        swimmer.destination_y = std::min(swimmer.destination_y, swimmer.y - run * 0.55f);
+        swimmer.activity_step = 1;
+    }
+}
+
+void Tank::chooseActivity(Fish &swimmer)
+{
+    swimmer.activity_step = 0;
+    const bool clownfish = swimmer.species == Species::BlackClownfish;
+    const float choice = randomBetween(0.0f, 1.0f);
+    if (clownfish && choice < 0.63f)
+    {
+        swimmer.activity = FishActivity::VisitAnemone;
+        swimmer.activity_seconds = 13.0f;
+        return;
+    }
+
+    const float habitat_chance = clownfish ? 0.82f : 0.21f;
+    if (choice < habitat_chance)
+    {
+        const unsigned index = std::min(coral_count - 1, static_cast<unsigned>(randomBetween(0.0f, coral_count)));
+        const auto &coral = habitat[seaweed_count + index];
+        if (!coral.rootOnly() && randomBetween(0.0f, 1.0f) < 0.72f)
+        {
+            swimmer.activity = FishActivity::VisitCoral;
+            swimmer.destination_x = (coral.tipX() + coral.x) * 0.5f + randomBetween(-6.0f, 6.0f);
+            swimmer.destination_y = coral.base_y + (coral.tipY() - coral.base_y) * 0.45f;
+            swimmer.activity_seconds = 11.0f;
+        }
+        else
+        {
+            swimmer.activity = FishActivity::PassReef;
+            swimmer.route_right = swimmer.x < (reef_openings[0].x + reef_openings[1].x) * 0.5f;
+            swimmer.activity_seconds = 15.0f;
+        }
+        return;
+    }
+
+    const float open_water_choice = (choice - habitat_chance) / (1.0f - habitat_chance);
+    if (open_water_choice < 0.34f)
+    {
+        swimmer.activity = FishActivity::Rest;
+        swimmer.activity_seconds = randomBetween(1.7f, 3.6f);
+    }
+    else if (open_water_choice < 0.64f)
+    {
+        swimmer.activity = FishActivity::Sprint;
+        swimmer.activity_seconds = randomBetween(0.75f, 1.4f);
+    }
+    else
+    {
+        Fish *mate = nullptr;
+        float nearest = 90.0f * 90.0f;
+        for (Fish &candidate : fish)
+        {
+            if (&candidate == &swimmer || candidate.life != FishLife::Alive ||
+                candidate.activity != FishActivity::Cruise || candidate.was_foraging ||
+                candidate.carrying_food || candidate.fullness < forage_hunger)
+            {
+                continue;
+            }
+            const float distance = distanceSquared(candidate.x - swimmer.x, candidate.y - swimmer.y);
+            if (distance < nearest)
+            {
+                mate = &candidate;
+                nearest = distance;
+            }
+        }
+
+        if (mate != nullptr && swimmer.fullness >= forage_hunger)
+        {
+            const BottomWaypoint shelter = closestShelter(*mate);
+            const bool hide = near(*mate, shelter.x, shelter.y, 78.0f) && randomBetween(0.0f, 1.0f) < 0.55f;
+            swimmer.activity = FishActivity::PlayChase;
+            swimmer.playmate_index = static_cast<uint8_t>(mate - fish);
+            mate->activity = hide ? FishActivity::PlayHide : FishActivity::PlayLead;
+            mate->activity_step = 0;
+            mate->playmate_index = static_cast<uint8_t>(&swimmer - fish);
+            swimmer.activity_seconds = mate->activity_seconds = hide ? 8.5f : randomBetween(3.5f, 5.5f);
+            if (hide)
+            {
+                mate->destination_x = shelter.x;
+                mate->destination_y = shelter.y;
+            }
+        }
+        else
+        {
+            resumeCruise(swimmer);
+        }
+    }
+}
+
+bool Tank::startle(Fish &prey, const Fish &hunter)
+{
+    if (prey.startle_cooldown > 0.0f || !near(prey, hunter.x, hunter.y, 40.0f))
+    {
+        return false;
+    }
+
+    prey.startle_cooldown = randomBetween(9.0f, 13.0f);
+    prey.activity_step = 0;
+    prey.was_foraging = false;
+    const BottomWaypoint shelter = closestShelter(prey);
+    if (near(prey, shelter.x, shelter.y, 32.0f) &&
+        (near(prey, shelter.x, shelter.y, 8.0f) || randomBetween(0.0f, 1.0f) < 0.70f))
+    {
+        prey.activity = FishActivity::Hide;
+        prey.destination_x = shelter.x;
+        prey.destination_y = shelter.y;
+        if (near(prey, shelter.x, shelter.y, 8.0f))
+        {
+            prey.activity_step = 1;
+            prey.layer = FishLayer::BehindReef;
+            prey.activity_seconds = reef_refuge_seconds;
+        }
+        else
+        {
+            prey.activity_seconds = 1.3f;
+        }
+    }
+    else
+    {
+        const SwimBounds bounds = boundsFor(prey);
+        const float span = randomBetween(28.0f, 43.0f);
+        bool right = prey.x > hunter.x;
+        if ((right ? bounds.right - prey.x : prey.x - bounds.left) < span)
+        {
+            right = !right;
+        }
+        const float rise = randomBetween(7.0f, 16.0f);
+        prey.destination_x = prey.x + (right ? span : -span);
+        prey.destination_y = prey.y + (prey.y < hunter.y ? -rise : rise);
+        bounds.keepInside(prey.destination_x, prey.destination_y);
+        prey.activity = FishActivity::Dart;
+        prey.layer = FishLayer::OpenWater;
+        prey.activity_seconds = 0.95f;
+    }
+    return true;
+}
+
+void Tank::swimNormally(Fish &swimmer, float seconds)
+{
+    swimmer.activity_seconds = std::max(0.0f, swimmer.activity_seconds - seconds);
+    if (swimmer.activity_seconds == 0.0f)
+    {
+        if (swimmer.activity == FishActivity::Cruise)
+        {
+            chooseActivity(swimmer);
+        }
+        else
+        {
+            resumeCruise(swimmer);
+        }
+    }
+
+    if (swimmer.activity == FishActivity::PlayChase || leadsPlay(swimmer.activity))
+    {
+        const Fish &mate = fish[swimmer.playmate_index];
+        const bool playing = swimmer.activity == FishActivity::PlayChase ? leadsPlay(mate.activity) :
+            mate.activity == FishActivity::PlayChase;
+        if (mate.life != FishLife::Alive || mate.playmate_index != &swimmer - fish || !playing)
+        {
+            resumeCruise(swimmer);
+        }
+    }
+
+    const SwimBounds bounds = boundsFor(swimmer);
+    const float speed = speciesInfo(swimmer.species).swim_speed;
+    float x = swimmer.destination_x;
+    float y = swimmer.destination_y;
+    switch (swimmer.activity)
+    {
+    case FishActivity::Rest:
+        moveFish(swimmer, bounds, swimmer.x, swimmer.y, 0.0f, seconds, Steering::Cruise);
+        return;
+    case FishActivity::PassReef:
+    {
+        constexpr unsigned count = sizeof(reef_passage) / sizeof(reef_passage[0]);
+        const unsigned index = swimmer.route_right ? swimmer.activity_step : count - 1 - swimmer.activity_step;
+        const auto &point = reef_passage[index];
+        moveFish(swimmer, bounds, point.x, point.y, speed, seconds, Steering::Waypoint);
+        if (near(swimmer, point.x, point.y, 5.0f))
+        {
+            if (++swimmer.activity_step == count)
+            {
+                resumeCruise(swimmer);
+            }
+            else
+            {
+                swimmer.layer = FishLayer::BehindReef;
+                swimmer.activity_seconds = 6.0f;
+            }
+        }
+        return;
+    }
+    case FishActivity::VisitCoral:
+        bounds.keepInside(x, y);
+        moveFish(swimmer, bounds, x, y, speed * (swimmer.activity_step == 0 ? 1.0f : 0.22f),
+                 seconds, Steering::Waypoint);
+        if (swimmer.activity_step == 0 && near(swimmer, x, y, 7.0f))
+        {
+            swimmer.layer = FishLayer::BehindCoral;
+            swimmer.activity_step = 1;
+            swimmer.activity_seconds = randomBetween(4.0f, 6.0f);
+        }
+        return;
+    case FishActivity::VisitAnemone:
+        if (swimmer.activity_step < 2)
+        {
+            if (approachAnemone(swimmer, bounds, speed, seconds))
+            {
+                swimmer.layer = FishLayer::BehindCoral;
+                swimmer.activity_step = 2;
+                swimmer.activity_seconds = randomBetween(12.0f, 18.0f);
+            }
+        }
+        else
+        {
+            const float nose_offset = swimmer.pixelWidth() * clownfish_mouth_fraction;
+            const float hover = std::sin(swimmer.activity_seconds * 1.8f) * 3.0f;
+            moveFish(swimmer, bounds, anemone_x - nose_offset + hover, anemone_y, speed * 0.16f,
+                     seconds, Steering::Waypoint);
+        }
+        return;
+    case FishActivity::PlayChase:
+    {
+        const Fish &mate = fish[swimmer.playmate_index];
+        const float gap = (mate.pixelWidth() + swimmer.pixelWidth()) * 0.32f + 6.0f;
+        const float offset = mate.faces_right ? -gap : gap;
+        moveFish(swimmer, bounds, mate.x + offset, mate.y - 5.0f, speed * 1.18f, seconds, Steering::Waypoint);
+        return;
+    }
+    case FishActivity::PlayHide:
+    case FishActivity::Hide:
+        if (swimmer.activity_step == 0)
+        {
+            const bool fleeing = swimmer.activity == FishActivity::Hide;
+            moveFish(swimmer, bounds, x, y, fleeing ? speed + 35.0f : speed,
+                     seconds, fleeing ? Steering::Escape : Steering::Waypoint);
+            if (near(swimmer, x, y, 7.0f))
+            {
+                swimmer.layer = FishLayer::BehindReef;
+                swimmer.activity_step = 1;
+                swimmer.activity_seconds = fleeing ? reef_refuge_seconds : randomBetween(1.2f, 2.1f);
+            }
+        }
+        else
+        {
+            moveFish(swimmer, bounds, x, y, 0.0f, seconds, Steering::Waypoint);
+        }
+        return;
+    case FishActivity::Dart:
+        moveFish(swimmer, bounds, x, y, speed + 38.0f, seconds, Steering::Escape);
+        if (near(swimmer, x, y, 5.0f))
+        {
+            resumeCruise(swimmer);
+        }
+        return;
+    case FishActivity::Cruise:
+    case FishActivity::Sprint:
+    case FishActivity::PlayLead:
+        bounds.keepInside(swimmer.destination_x, swimmer.destination_y);
+        if (near(swimmer, swimmer.destination_x, swimmer.destination_y, 5.0f))
+        {
+            chooseCruiseDestination(swimmer);
+            swimmer.activity_step = 0;
+        }
+        const float multiplier = swimmer.activity == FishActivity::Sprint ? 1.8f : 1.0f;
+        const Steering steering = swimmer.activity_step == 1 ? Steering::Waypoint : Steering::Cruise;
+        moveFish(swimmer, bounds, swimmer.destination_x, swimmer.destination_y, speed * multiplier, seconds, steering);
+        return;
+    }
 }
 
 Fish *Tank::spawn(Species species, float x, float y, bool replace_dying)
@@ -431,6 +850,7 @@ Fish *Tank::spawn(Species species, float x, float y, bool replace_dying)
     slot->steering_right = slot->faces_right = x < width / 2;
     slot->vx = slot->faces_right ? 15.0f : -15.0f;
     chooseCruiseDestination(*slot);
+    slot->activity_seconds = randomBetween(2.0f, 9.0f);
     slot->lifespan_seconds = speciesInfo(species).lifespan_seconds * randomBetween(0.90f, 1.10f);
     slot->fullness = randomBetween(0.30f, 0.80f);
     return slot;
@@ -499,12 +919,35 @@ unsigned Tank::population() const
 
 bool Tank::feed()
 {
+    bool offer_to_anemone = false;
+    for (const Fish &swimmer : fish)
+    {
+        if (swimmer.carrying_food)
+        {
+            offer_to_anemone = false;
+            break;
+        }
+        if (swimmer.life == FishLife::Alive && swimmer.species == Species::BlackClownfish &&
+            swimmer.fullness >= donation_satiety)
+        {
+            offer_to_anemone = true;
+        }
+    }
+
     unsigned spawned = 0;
     for (Food &pellet : food)
     {
         if (pellet.remaining_seconds <= 0.0f)
         {
-            pellet = {randomBetween(20.0f, width - 20.0f), randomBetween(6.0f, 22.0f), food_bottom_lifetime};
+            if (spawned == 0)
+            {
+                for (Food &old_pellet : food)
+                {
+                    old_pellet.anemone_offer = false;
+                }
+            }
+            pellet = {randomBetween(20.0f, width - 20.0f), randomBetween(6.0f, 22.0f),
+                      food_bottom_lifetime, offer_to_anemone};
             if (++spawned == 5)
             {
                 break;
@@ -740,6 +1183,8 @@ bool Tank::update(float seconds)
 bool Tank::updateStep(float seconds)
 {
     bool population_changed = false;
+    bool donor_targeted = false;
+    anemone_feed_seconds = std::max(0.0f, anemone_feed_seconds - seconds);
     bool claimed[food_capacity] = {};
     for (Food &pellet : food)
     {
@@ -797,29 +1242,51 @@ bool Tank::updateStep(float seconds)
             swimmer.life = FishLife::Dying;
             swimmer.dying_seconds = death_animation_seconds;
             swimmer.vx = swimmer.vy = 0.0f;
+            swimmer.layer = FishLayer::OpenWater;
+            swimmer.carrying_food = false;
             population_changed = true;
             continue;
         }
 
         swimmer.growth_seconds = std::min(species.maturity_seconds, swimmer.growth_seconds + seconds);
         swimmer.breeding_cooldown = std::max(0.0f, swimmer.breeding_cooldown - seconds);
+        swimmer.startle_cooldown = std::max(0.0f, swimmer.startle_cooldown - seconds);
+        if (escaping(swimmer))
+        {
+            swimNormally(swimmer, seconds);
+            continue;
+        }
 
         const SwimBounds bounds = boundsFor(swimmer);
+        if (swimmer.carrying_food)
+        {
+            if (approachAnemone(swimmer, bounds, species.swim_speed + 12.0f, seconds))
+            {
+                swimmer.carrying_food = false;
+                anemone_feed_seconds = anemone_feed_duration_seconds;
+                swimmer.activity = FishActivity::VisitAnemone;
+                swimmer.activity_step = 2;
+                swimmer.layer = FishLayer::BehindCoral;
+                swimmer.activity_seconds = randomBetween(2.5f, 4.5f);
+            }
+            continue;
+        }
         const float reach = 9.0f + species.adult_width * swimmer.sizeFraction() * 0.18f;
         const float reach_squared = reach * reach;
+        const bool hungry = swimmer.fullness < hungry_threshold;
+        const bool can_offer = swimmer.fullness >= donation_satiety && swimmer.species == Species::BlackClownfish &&
+            !donor_targeted && anemone_feed_seconds == 0.0f;
         Food *target = nullptr;
-        if (swimmer.fullness < hungry_threshold)
+        if (hungry || can_offer)
         {
-            const float sight = 55.0f + 52.0f * (1.0f - swimmer.fullness);
+            const float sight = hungry ? 55.0f + 52.0f * (1.0f - swimmer.fullness) : 135.0f;
             float nearest = sight * sight;
             for (unsigned index = 0; index < food_capacity; ++index)
             {
                 Food &pellet = food[index];
-                if (!claimed[index] && pellet.remaining_seconds > 0.0f)
+                if (!claimed[index] && pellet.remaining_seconds > 0.0f && (hungry || pellet.anemone_offer))
                 {
-                    const float dx = pellet.x - swimmer.x;
-                    const float dy = pellet.y - swimmer.y;
-                    const float distance = dx * dx + dy * dy;
+                    const float distance = distanceSquared(pellet.x - swimmer.x, pellet.y - swimmer.y);
                     if (distance < nearest && bounds.canReach(pellet.x, pellet.y, reach_squared))
                     {
                         target = &pellet;
@@ -829,7 +1296,14 @@ bool Tank::updateStep(float seconds)
             }
             if (target != nullptr)
             {
-                claimed[target - food] = true;
+                if (hungry)
+                {
+                    claimed[target - food] = true;
+                }
+                else
+                {
+                    donor_targeted = true;
+                }
             }
         }
 
@@ -880,113 +1354,80 @@ bool Tank::updateStep(float seconds)
             }
         }
 
-        const bool following_food = target != nullptr || prey != nullptr || graze_target != nullptr;
-        bounds.keepInside(swimmer.destination_x, swimmer.destination_y);
-        float dx = swimmer.destination_x - swimmer.x;
-        float dy = swimmer.destination_y - swimmer.y;
-        float meal_x = 0;
-        float meal_y = 0;
-        if (following_food)
+        if (target == nullptr && prey == nullptr && graze_target == nullptr)
         {
-            meal_x = target != nullptr ? target->x : prey != nullptr ? prey->x : graze_target->tipX();
-            meal_y = target != nullptr ? target->y : prey != nullptr ? prey->y : graze_target->tipY();
-            float target_x = meal_x;
-            float target_y = meal_y;
-            bounds.keepInside(target_x, target_y);
-            dx = target_x - swimmer.x;
-            dy = target_y - swimmer.y;
-        }
-        else if (swimmer.was_foraging || dx * dx + dy * dy < 5.0f * 5.0f)
-        {
-            chooseCruiseDestination(swimmer);
-            dx = swimmer.destination_x - swimmer.x;
-            dy = swimmer.destination_y - swimmer.y;
-        }
-        swimmer.was_foraging = following_food;
-
-        dx = swimTargetX(swimmer, bounds, dx, dy, following_food);
-        const float speed = species.swim_speed + (following_food ? 35.0f : 0.0f);
-        const float scale = speed / std::max(8.0f, std::sqrt(dx * dx + dy * dy));
-        const float lateral_speed = std::abs(dx * scale);
-        swimmer.turn_hold_seconds = std::max(0.0f, swimmer.turn_hold_seconds - seconds);
-        bool turn_right = swimmer.steering_right;
-        if (swimmer.x <= bounds.left + 3.0f)
-        {
-            turn_right = true;
-        }
-        else if (swimmer.x >= bounds.right - 3.0f)
-        {
-            turn_right = false;
-        }
-        else if (swimmer.turn_hold_seconds == 0.0f && lateral_speed > 2.0f)
-        {
-            turn_right = dx > 0.0f;
-        }
-        if (turn_right != swimmer.steering_right)
-        {
-            // Give the turn time to finish before accepting another reversal.
-            swimmer.steering_right = turn_right;
-            swimmer.turn_hold_seconds = 1.10f;
-        }
-        const float target_vx = swimmer.steering_right ? lateral_speed : -lateral_speed;
-        // Let the fish decelerate before it changes sides, then return to its normal swim speed.
-        const float lateral_response = swimmer.steering_right == swimmer.faces_right ? 4.0f : 2.2f;
-        swimmer.vx += (target_vx - swimmer.vx) * lateral_response * seconds;
-        swimmer.vy += (dy * scale - swimmer.vy) * (4.0f * seconds);
-        const float previous_x = swimmer.x;
-        const float previous_y = swimmer.y;
-        swimmer.x = clamp(previous_x + swimmer.vx * seconds, bounds.left, bounds.right);
-        const float horizontal_travel = swimmer.x - previous_x;
-        const float rise_limit = std::abs(horizontal_travel); // Equal horizontal and vertical travel is 45 degrees.
-        const float target_y = clamp(previous_y + swimmer.vy * seconds, bounds.top, bounds.bottom);
-        swimmer.y = previous_y + clamp(target_y - previous_y, -rise_limit, rise_limit);
-        swimmer.vx = horizontal_travel / seconds;
-        swimmer.vy = clamp((swimmer.y - previous_y) / seconds, -std::abs(swimmer.vx), std::abs(swimmer.vx));
-        if (std::abs(swimmer.vx) > 3.0f)
-        {
-            swimmer.faces_right = swimmer.vx > 0.0f;
-        }
-
-        if (following_food)
-        {
-            const float food_dx = meal_x - swimmer.x;
-            const float food_dy = meal_y - swimmer.y;
-            if (food_dx * food_dx + food_dy * food_dy <= reach_squared)
+            if (swimmer.was_foraging)
             {
-                float meal_growth = growth_per_meal;
-                float meal_fullness = fullness_per_meal;
-                bool substantial_meal = true;
-                if (target != nullptr)
-                {
-                    target->remaining_seconds = 0.0f;
-                    swimmer.starvation_seconds = 0.0f;
-                }
-                else if (prey != nullptr)
-                {
-                    *prey = {};
-                    population_changed = true;
-                    meal_fullness = prey_fullness;
-                    swimmer.starvation_seconds = 0.0f;
-                }
-                else
-                {
-                    const auto &info = habitatInfo(graze_target->species);
-                    const float bite = std::min(info.bite, graze_target->growth - info.remnant);
-                    const float portion = bite / info.bite;
-                    graze_target->growth = std::max(info.remnant, graze_target->growth - bite);
-                    meal_growth = growth_per_graze * portion;
-                    meal_fullness = info.fullness_per_bite * portion;
-                    swimmer.starvation_seconds = std::max(0.0f, swimmer.starvation_seconds - forage_relief * portion);
-                    substantial_meal = portion >= 0.5f;
-                }
-                if (substantial_meal)
-                {
-                    swimmer.meals_since_breeding = std::min(meals_to_breed, uint8_t(swimmer.meals_since_breeding + 1));
-                }
-                swimmer.growth_seconds = std::min(species.maturity_seconds, swimmer.growth_seconds + meal_growth);
-                swimmer.fullness = std::min(1.0f, swimmer.fullness + meal_fullness);
+                resumeCruise(swimmer);
+                swimmer.was_foraging = false;
             }
+            swimNormally(swimmer, seconds);
+            continue;
         }
+
+        const bool prey_startled = prey != nullptr && startle(*prey, swimmer);
+        const float meal_x = target != nullptr ? target->x : prey != nullptr ? prey->x : graze_target->tipX();
+        const float meal_y = target != nullptr ? target->y : prey != nullptr ? prey->y : graze_target->tipY();
+        swimmer.activity = FishActivity::Cruise;
+        swimmer.activity_step = 0;
+        swimmer.layer = FishLayer::OpenWater;
+        swimmer.was_foraging = true;
+        moveFish(swimmer, bounds, meal_x, meal_y, species.swim_speed + 35.0f, seconds, Steering::Forage);
+        if (!near(swimmer, meal_x, meal_y, reach))
+        {
+            continue;
+        }
+
+        if (target != nullptr && can_offer)
+        {
+            target->remaining_seconds = 0.0f;
+            swimmer.carrying_food = true;
+            swimmer.was_foraging = false;
+            // The whole feeding offers one pellet. The other pellets stay available for meals.
+            for (Food &pellet : food)
+            {
+                pellet.anemone_offer = false;
+            }
+            continue;
+        }
+        if (prey != nullptr && (prey_startled || (prey->activity == FishActivity::Hide && prey->activity_step == 1)))
+        {
+            // A hunter can wait at a hiding place and strike once the fish comes out.
+            continue;
+        }
+
+        float meal_growth = growth_per_meal;
+        float meal_fullness = fullness_per_meal;
+        bool substantial_meal = true;
+        if (target != nullptr)
+        {
+            target->remaining_seconds = 0.0f;
+            swimmer.starvation_seconds = 0.0f;
+        }
+        else if (prey != nullptr)
+        {
+            *prey = {};
+            population_changed = true;
+            meal_fullness = prey_fullness;
+            swimmer.starvation_seconds = 0.0f;
+        }
+        else
+        {
+            const auto &info = habitatInfo(graze_target->species);
+            const float bite = std::min(info.bite, graze_target->growth - info.remnant);
+            const float portion = bite / info.bite;
+            graze_target->growth = std::max(info.remnant, graze_target->growth - bite);
+            meal_growth = growth_per_graze * portion;
+            meal_fullness = info.fullness_per_bite * portion;
+            swimmer.starvation_seconds = std::max(0.0f, swimmer.starvation_seconds - forage_relief * portion);
+            substantial_meal = portion >= 0.5f;
+        }
+        if (substantial_meal)
+        {
+            swimmer.meals_since_breeding = std::min(meals_to_breed, uint8_t(swimmer.meals_since_breeding + 1));
+        }
+        swimmer.growth_seconds = std::min(species.maturity_seconds, swimmer.growth_seconds + meal_growth);
+        swimmer.fullness = std::min(1.0f, swimmer.fullness + meal_fullness);
     }
     updateBottomDwellers(seconds, claimed);
     float algae_cover = 0.0f;

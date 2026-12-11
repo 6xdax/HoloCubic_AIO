@@ -1,4 +1,5 @@
 #include "realistic_scene.h"
+#include "aquarium_reef_openings.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -102,11 +103,12 @@ bool clipTarget(lv_draw_ctx_t *ctx, const lv_area_t &bounds, DrawTarget &target,
     return true;
 }
 
+// LVGL quantizes the fast RGB565 blend factor to multiples of 1/32.
+constexpr unsigned transparent_alpha = LV_COLOR_MIX_ROUND_OFS == 0 ? 3u : 0u;
+constexpr unsigned opaque_alpha = LV_COLOR_MIX_ROUND_OFS == 0 ? 252u : 255u;
+
 inline void blendSpritePixel(const uint8_t *pixel, lv_opa_t opacity, lv_color_t &destination)
 {
-    // LVGL quantizes the fast RGB565 blend factor to multiples of 1/32.
-    constexpr unsigned transparent_alpha = LV_COLOR_MIX_ROUND_OFS == 0 ? 3u : 0u;
-    constexpr unsigned opaque_alpha = LV_COLOR_MIX_ROUND_OFS == 0 ? 252u : 255u;
     const unsigned alpha = opacity == LV_OPA_COVER ? pixel[2] : (pixel[2] * opacity + 127) / 255;
     if (alpha > transparent_alpha)
     {
@@ -114,6 +116,249 @@ inline void blendSpritePixel(const uint8_t *pixel, lv_opa_t opacity, lv_color_t 
         color.full = readLe16(pixel);
         destination = alpha >= opaque_alpha ? color : lv_color_mix(color, destination, alpha);
     }
+}
+
+const uint8_t *turnTexel(const texture::Sprite &sprite, int x, int y, int width, int height)
+{
+    if (x < 0 || x >= width || y < 0 || y >= height)
+    {
+        return nullptr;
+    }
+    const int source_x = (x * sprite.width + sprite.width / 2) / width;
+    const int source_y = (y * sprite.height + sprite.height / 2) / height;
+    return sprite.pixels + (source_y * sprite.width + source_x) * sprite_pixel_bytes;
+}
+
+// Mix the views together before blending against the water. Let the rear show through
+// wherever the front silhouette leaves room, even at the midpoint of the reversal.
+void blendTurnViews(const uint8_t *side, const uint8_t *front, unsigned front_weight,
+                    unsigned rear_weight, lv_opa_t opacity, lv_color_t &destination)
+{
+    if (front_weight == 0 || (front_weight == 255 && rear_weight == 0))
+    {
+        const auto *pixel = front_weight == 0 ? side : front;
+        if (pixel != nullptr)
+        {
+            blendSpritePixel(pixel, opacity, destination);
+        }
+        return;
+    }
+
+    const unsigned front_alpha = front != nullptr ? front[2] * front_weight : 0;
+    const unsigned exposed = front_weight - (front_alpha + 127) / 255;
+    const unsigned side_weight = 255 - front_weight + (exposed * rear_weight + 127) / 255;
+    const unsigned side_alpha = side != nullptr ? side[2] * side_weight : 0;
+    const unsigned total = side_alpha + front_alpha;
+    constexpr unsigned alpha_scale = 255 * 255;
+    const unsigned alpha = (total * opacity + alpha_scale / 2) / alpha_scale;
+    if (alpha <= transparent_alpha)
+    {
+        return;
+    }
+
+    lv_color_t color;
+    if (side_alpha == 0)
+    {
+        color.full = readLe16(front);
+    }
+    else if (front_alpha == 0)
+    {
+        color.full = readLe16(side);
+    }
+    else
+    {
+        lv_color_t side_color, front_color;
+        side_color.full = readLe16(side);
+        front_color.full = readLe16(front);
+        color = lv_color_mix(front_color, side_color, (front_alpha * 255 + total / 2) / total);
+    }
+    destination = alpha >= opaque_alpha ? color : lv_color_mix(color, destination, alpha);
+}
+
+struct BodyJoint
+{
+    float x;
+    float y;
+};
+
+struct SideSpan
+{
+    int first;
+    int end;
+    int texel;
+    int texel_step;
+    int bend;
+    int bend_step;
+};
+
+SideSpan projectSpan(BodyJoint start, BodyJoint finish, int first_texel, int end_texel, float row_scale)
+{
+    const int first = static_cast<int>(std::ceil(std::min(start.x, finish.x) - 0.5f));
+    const int end = static_cast<int>(std::ceil(std::max(start.x, finish.x) - 0.5f));
+    const float span = finish.x - start.x;
+    if (first == end || first_texel == end_texel || std::abs(span) < 0.25f)
+    {
+        return {};
+    }
+
+    // Project the contiguous source sections through shared joints. Either direction
+    // is valid, so the tail can still show its old side while the head turns away.
+    const float position = (first + 0.5f - start.x) / span;
+    const int texel_count = end_texel - first_texel;
+    const float rise = finish.y - start.y;
+    return {first, end, roundedInt((first_texel + position * texel_count) * fish_pixel_unit),
+            roundedInt(texel_count * fish_pixel_unit / span),
+            roundedInt((start.y + position * rise) * row_scale), roundedInt(rise * row_scale / span)};
+}
+
+const uint8_t *spanTexel(const SideSpan &span, const texture::Sprite &sprite, int x, int row, int &column)
+{
+    if (x < span.first || x >= span.end)
+    {
+        return nullptr;
+    }
+
+    const int dx = x - span.first;
+    const unsigned line = static_cast<unsigned>(row - span.bend - dx * span.bend_step);
+    if (line >= sprite.height * static_cast<unsigned>(fish_pixel_unit))
+    {
+        return nullptr;
+    }
+
+    column = std::min<int>(sprite.width - 1, std::max(0, (span.texel + dx * span.texel_step) / fish_pixel_unit));
+    return sprite.pixels + (line / fish_pixel_unit * sprite.width + column) * sprite_pixel_bytes;
+}
+
+void drawSwimmingFish(lv_draw_ctx_t *ctx, const lv_area_t &bounds, const lv_area_t &viewport,
+                      const texture::Sprite &side, const texture::Sprite *front,
+                      const FishPose &pose, float beat_strength, int tail_shift, lv_opa_t opacity)
+{
+    if (ctx == nullptr || ctx->buf == nullptr || ctx->clip_area == nullptr || ctx->buf_area == nullptr)
+    {
+        return;
+    }
+
+    const int width = lv_area_get_width(&bounds);
+    const int height = lv_area_get_height(&bounds);
+    const int direction = pose.faces_right ? 1 : -1;
+    const float turn = std::max(0.0f, std::min(1.0f, pose.turn));
+    const float side_fraction = 1.0f - turn;
+    const float head_side = direction * side_fraction;
+    const auto &swim = pose.swim;
+    const float hips_side = swim.tracked ? swim.hips_side : head_side;
+    const float tail_side = swim.tracked ? swim.tail_side : head_side;
+
+    const float mix = std::max(0.0f, std::min(1.0f, (turn - 0.28f) / 0.48f));
+    const unsigned front_weight = front != nullptr ? roundedInt(255 * mix * mix * (3.0f - 2.0f * mix)) : 0;
+    const int front_height = std::max(1, roundedInt(height * 0.92f));
+    const int front_width = front != nullptr ? std::max(1, std::min(width,
+        roundedInt(float(front_height) * front->width / front->height))) : 1;
+    float hips_beat = 0.0f;
+    float tail_beat = 0.0f;
+    if (beat_strength > 0.0f)
+    {
+        const float scale = beat_strength / fish_pixel_unit;
+        hips_beat = fishSine(swim.phase - 65.0f) * scale;
+        tail_beat = fishSine(swim.phase - 135.0f) * scale;
+    }
+    const float hips_lag = std::min(1.0f, 1.6f * std::abs(hips_side - head_side));
+    const float tail_lag = std::min(1.0f, 1.8f * std::abs(tail_side - hips_side));
+    const float hips_bend = height * (0.075f * hips_beat + 0.085f * hips_lag);
+    const float tail_bend = hips_bend + height * (0.19f * tail_beat - 0.18f * tail_lag) +
+                            (height >= 5 ? 2 * tail_shift : 0);
+
+    const int shoulder_texel = roundedInt(side.width * 0.60f);
+    const int peduncle_texel = roundedInt(side.width * 0.24f);
+    const float texel_width = float(width) / side.width;
+    const float shoulder = shoulder_texel * texel_width;
+    const float peduncle = peduncle_texel * texel_width;
+    // Retain a narrow forebody for texture overrides that have only side art.
+    const float head_projection = front != nullptr ? head_side : direction * (0.48f + 0.52f * side_fraction);
+    const BodyJoint root{width * 0.5f + (shoulder - width * 0.5f) * head_side, 0.0f};
+    const BodyJoint nose{root.x + (width - shoulder) * head_projection, 0.0f};
+    const BodyJoint hips{root.x - (shoulder - peduncle) * hips_side * (1.0f - 0.12f * std::abs(hips_beat)), hips_bend};
+    const BodyJoint tail{hips.x - peduncle * tail_side * (1.0f - 0.33f * std::abs(tail_beat)), tail_bend};
+
+    // Leave room for the sweep before pitching the canvas around its original center.
+    const float left = std::min(nose.x, std::min(hips.x, tail.x));
+    const float right = std::max(nose.x, std::max(hips.x, tail.x));
+    const int pad_x = static_cast<int>(std::ceil(std::max(0.0f, std::max(-left, right - width))));
+    const int pad_y = static_cast<int>(std::ceil(std::max(std::abs(hips.y), std::abs(tail.y))));
+    lv_area_t canvas_bounds;
+    lv_area_set(&canvas_bounds, bounds.x1 - pad_x, bounds.y1 - pad_y, bounds.x2 + pad_x, bounds.y2 + pad_y);
+    // The nose angle in screen space passes through level as the fish faces the viewer.
+    const FishPose canvas{head_side * pose.pitch, 100, true, 0.0f, {}};
+    const auto projection = projectFish(canvas_bounds, viewport, canvas);
+    lv_area_t visible;
+    if (!_lv_area_intersect(&visible, &projection.area, ctx->clip_area))
+    {
+        return;
+    }
+
+    const float row_scale = float(side.height * fish_pixel_unit) / height;
+    const int row_step = roundedInt(row_scale);
+    const SideSpan spans[] = {
+        projectSpan(root, nose, shoulder_texel, side.width, row_scale),
+        projectSpan(hips, root, peduncle_texel, shoulder_texel, row_scale),
+        projectSpan(tail, hips, 0, peduncle_texel, row_scale),
+    };
+    if (front_weight == 0 && head_side * hips_side > 0.0f && head_side * tail_side > 0.0f)
+    {
+        // During straight swimming the spans are disjoint, so each pixel needs a single sample.
+        const int root_x = static_cast<int>(std::ceil(root.x - 0.5f));
+        const int hips_x = static_cast<int>(std::ceil(hips.x - 0.5f));
+        drawProjectedFish(ctx, projection, projection.width, projection.height, 0,
+            [&](int x, int y, lv_color_t &destination) {
+                x -= pad_x;
+                const bool forebody = pose.faces_right ? x >= root_x : x < root_x;
+                const bool peduncle_side = pose.faces_right ? x >= hips_x : x < hips_x;
+                const auto &span = spans[forebody ? 0 : (peduncle_side ? 1 : 2)];
+                int column;
+                const auto *pixel = spanTexel(span, side, x, row_step * (y - pad_y) + row_step / 2, column);
+                if (pixel != nullptr)
+                {
+                    blendSpritePixel(pixel, opacity, destination);
+                }
+            });
+        return;
+    }
+
+    const int front_left = (width - front_width) / 2 +
+                           roundedInt(root.x - width * 0.5f + 0.45f * (nose.x - root.x) * (1.0f - mix));
+    const int front_top = (height - front_height) / 2;
+    const int rear_ramp = 255 * fish_pixel_unit / std::max(1, (shoulder_texel - peduncle_texel) * 2 / 3);
+    drawProjectedFish(ctx, projection, projection.width, projection.height, 0,
+        [&](int x, int y, lv_color_t &destination) {
+            x -= pad_x;
+            y -= pad_y;
+            const auto *front_pixel = front_weight == 0 ? nullptr : turnTexel(*front, x - front_left, y - front_top,
+                                                                             front_width, front_height);
+            if (front_weight == 255 && front_pixel != nullptr && front_pixel[2] >= opaque_alpha)
+            {
+                blendSpritePixel(front_pixel, opacity, destination);
+                return;
+            }
+
+            const uint8_t *side_pixel = nullptr;
+            unsigned rear_weight = 0;
+            const int row = row_step * y + row_step / 2;
+            // Overlapping spans are sampled from the head toward the back.
+            for (unsigned i = front_weight == 255 ? 1 : 0; i < 3; ++i)
+            {
+                int column;
+                const auto *pixel = spanTexel(spans[i], side, x, row, column);
+                if (pixel != nullptr && pixel[2] > transparent_alpha)
+                {
+                    side_pixel = pixel;
+                    if (front_weight != 0 && column < shoulder_texel)
+                    {
+                        rear_weight = std::min(255, (shoulder_texel - column) * rear_ramp / fish_pixel_unit);
+                    }
+                    break;
+                }
+            }
+            blendTurnViews(side_pixel, front_pixel, front_weight, rear_weight, opacity, destination);
+        });
 }
 
 lv_area_t fitSprite(const lv_area_t &bounds, const texture::Sprite &sprite, bool at_bottom)
@@ -165,6 +410,7 @@ bool RealisticScene::open(fs::FS &storage, const char *directory)
     }
     texture::path(path, directory, texture::mask_id);
     rock_mask_ = readFixedAsset(storage, path, texture::mask_bytes);
+    prepareReefOpenings(water_, rock_mask_);
 
     std::size_t bytes_left = texture::sprite_budget;
     for (unsigned i = 0; i < static_cast<unsigned>(Species::Count); ++i)
@@ -360,7 +606,7 @@ void RealisticScene::drawSprite(lv_draw_ctx_t *ctx, const lv_area_t &bounds, con
 bool RealisticScene::drawFish(lv_draw_ctx_t *ctx, const lv_area_t &bounds, Species species, bool faces_right,
                              uint32_t phase_ms, lv_opa_t opacity) const
 {
-    return drawFish(ctx, bounds, bounds, species, {0, 100, faces_right}, phase_ms, opacity);
+    return drawFish(ctx, bounds, bounds, species, {0, 100, faces_right, 0.0f, {}}, phase_ms, opacity);
 }
 
 bool RealisticScene::drawFish(lv_draw_ctx_t *ctx, const lv_area_t &bounds, const lv_area_t &viewport,
@@ -377,11 +623,34 @@ bool RealisticScene::drawFish(lv_draw_ctx_t *ctx, const lv_area_t &bounds, const
         return true;
     }
 
+    lv_area_t clip;
+    if (ctx == nullptr || ctx->clip_area == nullptr || !_lv_area_intersect(&clip, ctx->clip_area, &viewport))
+    {
+        return true;
+    }
+    lv_draw_ctx_t clipped = *ctx;
+    clipped.clip_area = &clip;
+    ctx = &clipped;
+
     const auto sprite = fish_[index].withFallback(texture::fish_sprites[index]);
     const lv_area_t fitted = fitSprite(bounds, sprite, false);
-    constexpr int tail_wave[] = {0, 1, 0, -1};
-    const int tail_shift = tail_wave[(phase_ms / 125) % 4];
-    if (pose.level())
+    const auto &swim = pose.swim;
+    const float direction = pose.faces_right ? 1.0f : -1.0f;
+    const float beat_strength = swim.tracked ? std::max(0.0f, swim.effort - 0.015f) : 0.0f;
+    int tail_shift = 0;
+    if (!swim.tracked)
+    {
+        const unsigned angle = (phase_ms % 500U) * 360U / 500U;
+        const int amplitude = lv_area_get_height(&fitted) >= 24 ? 2 : 1;
+        tail_shift = roundedInt(lv_trigo_sin(angle) * (float(amplitude) / LV_TRIGO_SIN_MAX));
+    }
+    if (pose.turn > 0.0f ||
+        (swim.tracked && (beat_strength > 0.0f || swim.hips_side != direction || swim.tail_side != direction)))
+    {
+        const auto *front = fish_[index].pixels == nullptr ? &texture::fish_front_sprites[index] : nullptr;
+        drawSwimmingFish(ctx, fitted, viewport, sprite, front, pose, beat_strength, tail_shift, opacity);
+    }
+    else if (pose.level())
     {
         drawSprite(ctx, fitted, sprite, pose.faces_right, tail_shift, 0, opacity);
     }

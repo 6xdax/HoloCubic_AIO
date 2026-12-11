@@ -120,6 +120,10 @@ B站功能操作演示视频链接 https://www.bilibili.com/video/BV1wS4y1R7YF/
 
 AIO 主菜单里的 **Aquarium** 是像素鱼缸，**Realistic** 是写实鱼缸。切换到对应图标后前倾进入，选鱼窗口关闭时，后倾返回主菜单。两个鱼缸独立保存进度。
 
+新版写实模式的 14 秒动图由 AIO 固件离屏生成，展示鱼群追逐、穿过礁缝，以及黑白小丑叼饲料喂奶嘴海葵。
+
+![AIO 写实鱼缸的蓝光珊瑚礁与鱼群互动](Docs/media/reef-interactions.gif)
+
 30 秒演示包含写实礁景、蟹爬礁石、倾斜选鱼和像素鱼缸喂食。画面由 AIO 固件离屏运行录制，手势由模拟输入触发。
 
 https://github.com/user-attachments/assets/d80bdcfe-1896-46d4-8248-6e3e5755dff3
@@ -134,7 +138,9 @@ https://github.com/user-attachments/assets/d80bdcfe-1896-46d4-8248-6e3e5755dff3
 
 鱼会按各自食性刮藻、啃珊瑚或捕食小鱼。鱼群稀少时藻和珊瑚会加速恢复，礁缝会在造景恢复后补入鱼苗。[查看物种属性表](Docs/aquarium-ecology.md)
 
-鱼身会随游向平滑抬头或下潜，平游多在水平上下 20° 内，最大倾角为 45°，掉头时会短暂侧身。气泡会从缸底随机冒出，边上浮边变大，在水面消散。缸底礁石上长着龙魂金火柴，金橙色长触手会随水流弯摆。
+鱼身会随游向平滑抬头或下潜，平游多在水平上下 20° 内，最大倾角为 45°，掉头时鱼头先转，身体后半段和尾鳍接着摆过去。气泡会从缸底随机冒出，边上浮边变大，在水面消散。缸底礁石上长着龙魂金火柴，金橙色长触手会随水流弯摆。
+
+鱼会穿过礁石缝隙，在珊瑚前后游动，也会彼此追逐。黑白小丑喜欢钻奶嘴海葵，吃饱后会从新投下的饲料中叼一粒送过去。
 
 写实版从 TF 卡加载带遮挡的礁景，内置 13 种鱼、3 种底栖动物和 5 种水草、珊瑚的写实贴图。TF 卡上的鱼和造景贴图可覆盖内置版本。卡上暂无可用礁景时，Realistic 会显示像素画面。已用独立写实版上传过的素材可继续使用。 [写实素材来源](Docs/aquarium-assets/README.md) · [独立写实鱼缸](https://github.com/6xdax/holocubic-realistic-aquarium)
 
@@ -146,6 +152,14 @@ python AIO_Tool/upload_assets_usb.py --port COM3
 ```
 
 脚本默认使用项目内的 [写实素材](放置到内存卡/aquarium/realistic)。设备会读回校验整包，在 Realistic 里上传时会尝试立即加载，从主菜单上传后进 Realistic 即可看到。使用读卡器时，可以把 [aquarium 文件夹](放置到内存卡/aquarium) 拷到 TF 卡根目录。
+
+**蓝光珊瑚礁**是可选写实主题，包含蓝紫水光、荧光珊瑚和礁石遮挡。用原有串口脚本选中这套素材就能切换造景。 [造景原图](Docs/aquarium-assets/blue-reef/README.md)
+
+```powershell
+python AIO_Tool/upload_assets_usb.py --port COM3 --assets "放置到内存卡/aquarium/blue-reef"
+```
+
+上传默认素材包可恢复原来的造景。
 
 ##### 屏幕分享、电脑投屏（Screen share）
 1. 运行APP条件：无需内存卡，但需要利用`Web Server服务`app设置wifi密码（确保能连上路由器）。为避免wifi连接时，功率不够导致重启，请确保USB口供电充足。

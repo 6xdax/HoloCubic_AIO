@@ -4,6 +4,7 @@
 #if APP_AQUARIUM_USE
 
 #include "aquarium_model.h"
+#include "aquarium_anemone_draw.h"
 #include "aquarium_bottom_draw.h"
 #include "aquarium_fish_draw.h"
 #include "realistic_scene.h"
@@ -400,9 +401,10 @@ void drawTurnedPixelFish(lv_draw_ctx_t *ctx, lv_draw_rect_dsc_t &brush, aquarium
 
 void updateFishTurns(uint32_t elapsed_ms)
 {
+    const bool realistic = realistic_scene.active();
     for (unsigned index = 0; index < aquarium::fish_capacity; ++index)
     {
-        fish_turns[index].update(tank.fish[index], elapsed_ms);
+        fish_turns[index].update(tank.fish[index], elapsed_ms, realistic);
     }
 }
 
@@ -436,19 +438,34 @@ void drawFish(lv_draw_ctx_t *ctx, lv_draw_rect_dsc_t &brush, const lv_area_t &ar
     lv_area_set(&bounds, left, top, left + width - 1, top + height - 1);
     brush.bg_opa = dying ? static_cast<lv_opa_t>(LV_OPA_COVER * fish.dying_seconds / aquarium::death_animation_seconds)
                          : static_cast<lv_opa_t>(LV_OPA_COVER);
+    if (fish.layer == aquarium::FishLayer::BehindReef)
+    {
+        brush.bg_opa = static_cast<lv_opa_t>((brush.bg_opa * LV_OPA_80 + 127) / 255);
+    }
     const auto pose = fish_turns[index].pose(fish.faces_right);
-    if (realistic_scene.drawFish(ctx, bounds, area, fish.species, pose,
+    if (!realistic_scene.drawFish(ctx, bounds, area, fish.species, pose,
                                  dying ? 0u : scene_time + index * 97, brush.bg_opa))
     {
-        return;
+        if (pose.level())
+        {
+            drawFishSprite(ctx, brush, fish.species, bounds, pose.faces_right);
+        }
+        else
+        {
+            drawTurnedPixelFish(ctx, brush, fish.species, bounds, area, pose);
+        }
     }
-    if (pose.level())
+
+    if (fish.carrying_food && !dying)
     {
-        drawFishSprite(ctx, brush, fish.species, bounds, pose.faces_right);
-    }
-    else
-    {
-        drawTurnedPixelFish(ctx, brush, fish.species, bounds, area, pose);
+        const int direction = pose.faces_right ? 1 : -1;
+        const float reach = width * 0.39f * (1.0f - pose.turn);
+        const int mouth_x = std::max<int>(area.x1 + 1, std::min<int>(area.x2 - 1,
+                                  left + width / 2 + direction * aquarium::roundedInt(reach)));
+        const int mouth_y = std::min<int>(area.y2 - 1, top + height / 2 +
+                                  aquarium::roundedInt(reach * aquarium::fishSine(pose.pitch) / aquarium::fish_pixel_unit));
+        drawBlock(ctx, brush, 0xf5b65f, mouth_x - 1, mouth_y, 3, 2);
+        drawBlock(ctx, brush, 0xffe0a4, mouth_x - 1, mouth_y, 1, 1);
     }
 }
 
@@ -550,7 +567,7 @@ void drawSeaweed(lv_draw_ctx_t *ctx, lv_draw_rect_dsc_t &brush, const lv_area_t 
     }
 }
 
-void drawTorchCoral(lv_draw_ctx_t *ctx, const lv_area_t &area, const aquarium::HabitatPatch &patch)
+void drawTorchCoral(lv_draw_ctx_t *ctx, const lv_area_t &area, const aquarium::HabitatPatch &patch, bool foreground)
 {
     const int center = area.x1 + patch.x;
     const int base = area.y1 + patch.base_y;
@@ -570,23 +587,29 @@ void drawTorchCoral(lv_draw_ctx_t *ctx, const lv_area_t &area, const aquarium::H
     brush.radius = LV_RADIUS_CIRCLE;
     if (patch.rootOnly())
     {
-        drawBlock(ctx, brush, 0x64545b, center - 2, base - 1, 5, 3);
+        if (!foreground)
+        {
+            drawBlock(ctx, brush, 0x64545b, center - 2, base - 1, 5, 3);
+        }
         return;
     }
 
     // Two staggered heads share a short, forked skeleton on the rock.
-    drawBlock(ctx, brush, 0x463c45, center - scale(8), base - scale(4),
-              std::max(3, scale(18)), std::max(2, scale(5)));
-    drawBlock(ctx, brush, 0x756068, center - scale(6), base - scale(12),
-              std::max(2, scale(7)), std::max(3, scale(14)));
-    drawBlock(ctx, brush, 0x66535e, center + scale(5), base - scale(15),
-              std::max(2, scale(6)), std::max(3, scale(14)));
-    drawBlock(ctx, brush, 0x998075, center - scale(4), base - scale(7),
-              1, std::max(1, scale(5)));
-    drawBlock(ctx, brush, 0x6f3d55, center - scale(14), base - scale(14),
-              std::max(3, scale(17)), std::max(2, scale(5)));
-    drawBlock(ctx, brush, 0x644055, center + scale(3), base - scale(17),
-              std::max(3, scale(13)), std::max(2, scale(5)));
+    if (!foreground)
+    {
+        drawBlock(ctx, brush, 0x463c45, center - scale(8), base - scale(4),
+                  std::max(3, scale(18)), std::max(2, scale(5)));
+        drawBlock(ctx, brush, 0x756068, center - scale(6), base - scale(12),
+                  std::max(2, scale(7)), std::max(3, scale(14)));
+        drawBlock(ctx, brush, 0x66535e, center + scale(5), base - scale(15),
+                  std::max(2, scale(6)), std::max(3, scale(14)));
+        drawBlock(ctx, brush, 0x998075, center - scale(4), base - scale(7),
+                  1, std::max(1, scale(5)));
+        drawBlock(ctx, brush, 0x6f3d55, center - scale(14), base - scale(14),
+                  std::max(3, scale(17)), std::max(2, scale(5)));
+        drawBlock(ctx, brush, 0x644055, center + scale(3), base - scale(17),
+                  std::max(3, scale(13)), std::max(2, scale(5)));
+    }
 
     struct Tentacle
     {
@@ -618,11 +641,12 @@ void drawTorchCoral(lv_draw_ctx_t *ctx, const lv_area_t &area, const aquarium::H
     stroke.round_end = 1;
 
     const unsigned stride = growth < 0.35f ? 2 : 1;
-    for (unsigned i = 0; i < sizeof(tentacles) / sizeof(tentacles[0]); i += stride)
+    constexpr unsigned rear_count = 6;
+    const unsigned end = foreground ? sizeof(tentacles) / sizeof(tentacles[0]) : rear_count;
+    for (unsigned i = foreground ? rear_count : 0; i < end; i += stride)
     {
         const auto &tentacle = tentacles[i];
-        const bool front = i >= 6;
-        const auto &ramp = colors[front];
+        const auto &ramp = colors[foreground];
         const float flicker = lv_trigo_sin(flicker_phase + tentacle.phase * 2) * (2.5f / LV_TRIGO_SIN_MAX);
         const float curve = tentacle.bow + current * 0.18f;
         // The water reaches the tips a little later than the middle of each tentacle.
@@ -648,10 +672,10 @@ void drawTorchCoral(lv_draw_ctx_t *ctx, const lv_area_t &area, const aquarium::H
         }
         if (growth >= 0.20f)
         {
-            const int tip_width = std::max(2, scale(front ? 4 : 3));
-            drawBlock(ctx, brush, front ? 0xa8edd7 : 0x75bcb9,
+            const int tip_width = std::max(2, scale(foreground ? 4 : 3));
+            drawBlock(ctx, brush, foreground ? 0xa8edd7 : 0x75bcb9,
                       previous.x - tip_width / 2, previous.y - 1, tip_width, tip_width);
-            if (front && tip_width >= 3)
+            if (foreground && tip_width >= 3)
             {
                 drawBlock(ctx, brush, 0xe5ffe1, previous.x, previous.y - 1, 1, 1);
             }
@@ -851,11 +875,16 @@ void drawTank(lv_event_t *event)
     }
     drawSeaweed(ctx, brush, area, false);
 
-    // A few fish swim behind the reef, with the rest in the open water in front.
-    for (unsigned index = 0; index < aquarium::fish_capacity; index += 3)
-    {
-        drawFish(ctx, brush, area, index);
-    }
+    const auto drawLayer = [&](aquarium::FishLayer layer) {
+        for (unsigned index = 0; index < aquarium::fish_capacity; ++index)
+        {
+            if (tank.fish[index].layer == layer)
+            {
+                drawFish(ctx, brush, area, index);
+            }
+        }
+    };
+    drawLayer(aquarium::FishLayer::BehindReef);
     brush.bg_opa = LV_OPA_COVER;
     if (textured)
     {
@@ -868,16 +897,14 @@ void drawTank(lv_event_t *event)
     // Let reef climbers pass behind the fish swimming in front of the rocks.
     drawBottomDwellers(ctx, area, true);
     drawSoftCoral(ctx, brush, area, false);
-    drawTorchCoral(ctx, area, tank.habitat[aquarium::torch_coral_index]);
+    const auto &torch = tank.habitat[aquarium::torch_coral_index];
+    drawTorchCoral(ctx, area, torch, false);
+    aquarium::drawAnemone(ctx, area, scene_time, tank.anemone_feed_seconds, false);
+    drawLayer(aquarium::FishLayer::BehindCoral);
+    drawTorchCoral(ctx, area, torch, true);
+    aquarium::drawAnemone(ctx, area, scene_time, tank.anemone_feed_seconds, true);
     drawBubbles(ctx, area);
-
-    for (unsigned index = 0; index < aquarium::fish_capacity; ++index)
-    {
-        if (index % 3 != 0)
-        {
-            drawFish(ctx, brush, area, index);
-        }
-    }
+    drawLayer(aquarium::FishLayer::OpenWater);
     brush.bg_opa = LV_OPA_COVER;
     if (!textured)
     {

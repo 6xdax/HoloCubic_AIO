@@ -14,11 +14,23 @@ constexpr int roundedInt(float value)
     return static_cast<int>(value + (value < 0.0f ? -0.5f : 0.5f));
 }
 
+struct FishSwimPose
+{
+    // Signed lateral projection, from -1 (left broadside) through 0 (face-on) to +1.
+    float hips_side = 1.0f;
+    float tail_side = 1.0f;
+    float phase = 0.0f; // Degrees of the swimming cycle.
+    float effort = 0.0f;
+    bool tracked = false;
+};
+
 struct FishPose
 {
     float pitch; // Positive pitch points the nose down, independent of which side faces the viewer.
     int width_percent;
     bool faces_right;
+    float turn; // 0 is broadside, 1 is the middle of the reversal.
+    FishSwimPose swim;
 
     bool level() const { return pitch == 0.0f && width_percent == 100; }
 };
@@ -26,7 +38,7 @@ struct FishPose
 class FishTurn
 {
 public:
-    void update(const Fish &fish, uint32_t elapsed_ms)
+    void update(const Fish &fish, uint32_t elapsed_ms, bool realistic = false)
     {
         if (fish.life == FishLife::Empty)
         {
@@ -58,6 +70,7 @@ public:
             target_side = side_ < 0.0f ? -1 : 1;
         }
 
+        const uint32_t motion_ms = realistic ? std::min(elapsed_ms, uint32_t{80}) : elapsed_ms;
         if (new_fish)
         {
             pitch_ = target_pitch;
@@ -65,10 +78,16 @@ public:
         }
         else
         {
-            constexpr float turn_ms = 600.0f;
-            pitch_ = approach(pitch_, target_pitch, elapsed_ms * 0.16f);
-            side_ = approach(side_, target_side, elapsed_ms * (2.0f / turn_ms));
+            const float half_turn_ms = realistic ? (side_ * target_side < 0.0f ? 245.0f : 395.0f) : 300.0f;
+            pitch_ = approach(pitch_, target_pitch, motion_ms * 0.16f);
+            side_ = approach(side_, target_side, motion_ms / half_turn_ms);
         }
+
+        if (realistic)
+        {
+            updateSwim(fish, motion_ms, new_fish || !swim_.tracked);
+        }
+        swim_.tracked = realistic;
         life_ = fish.life;
         age_ = fish.age_seconds;
     }
@@ -77,16 +96,57 @@ public:
     {
         if (life_ == FishLife::Empty)
         {
-            return {0, 100, initial_facing};
+            return {0, 100, initial_facing, 0.0f, {}};
         }
 
-        // A reversal briefly shows a narrow profile before revealing the other side.
+        // The pixel renderer narrows its sprite in a reversal.
         const float side = std::abs(side_);
         const float easing = side * side * (3.0f - 2.0f * side);
-        return {pitch_, static_cast<int>(32.5f + 68.0f * easing), side_ >= 0.0f};
+        return {pitch_, static_cast<int>(32.5f + 68.0f * easing), side_ >= 0.0f, 1.0f - side, swim_};
     }
 
 private:
+    void updateSwim(const Fish &fish, uint32_t motion_ms, bool reset)
+    {
+        const bool alive = fish.life == FishLife::Alive;
+        const float speed = alive ? std::sqrt(fish.vx * fish.vx + fish.vy * fish.vy) : 0.0f;
+        // Normal cruising speeds span roughly 24 to 43 px/s, with faster bursts during pursuit.
+        const float effort = std::max(0.0f, std::min(1.0f, (speed - 3.0f) / 61.0f));
+        if (reset)
+        {
+            swim_.hips_side = swim_.tail_side = side_;
+            swim_.effort = effort;
+            swim_.phase = fish.x * 1.25f + fish.y * 0.25f;
+        }
+        else if (motion_ms != 0)
+        {
+            // The turn reaches the hips first and the caudal fin after the peduncle bends.
+            const float previous_hips = swim_.hips_side;
+            swim_.hips_side = follow(swim_.hips_side, side_, motion_ms, 125.0f);
+            swim_.tail_side = follow(swim_.tail_side, (previous_hips + swim_.hips_side) * 0.5f,
+                                     motion_ms, 95.0f);
+            swim_.effort = follow(swim_.effort, effort, motion_ms, 75.0f);
+
+            // Integrate the beat so changes in speed cannot jump to a different phase.
+            const float beats_per_second = 0.65f + 3.35f * swim_.effort;
+            swim_.phase += motion_ms * 0.36f * beats_per_second;
+            if (swim_.phase >= 360.0f)
+            {
+                swim_.phase -= 360.0f;
+            }
+        }
+        if (!alive)
+        {
+            swim_.effort = 0.0f;
+        }
+    }
+
+    static float follow(float value, float target, float elapsed_ms, float response_ms)
+    {
+        const float next = value + (target - value) * (elapsed_ms / (elapsed_ms + response_ms));
+        return std::abs(next - target) < 0.001f ? target : next;
+    }
+
     static float approach(float value, float target, float step)
     {
         return value < target ? std::min(target, value + step) : std::max(target, value - step);
@@ -96,6 +156,7 @@ private:
     float age_ = 0.0f;
     float pitch_ = 0.0f;
     float side_ = 1.0f;
+    FishSwimPose swim_;
 };
 
 constexpr int fish_pixel_unit = 4096;

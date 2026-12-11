@@ -36,6 +36,7 @@ struct Sprite
 };
 
 extern const Sprite fish_sprites[];
+extern const Sprite fish_front_sprites[];
 extern const Sprite habitat_sprites[];
 extern const Sprite bottom_sprites[];
 

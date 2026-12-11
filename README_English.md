@@ -33,6 +33,10 @@ _**Welcome to AIO internal test QQ discussion group**_
 6. Provide web files to upload to SD card (including deletion), without unplugging SD to update pictures.
 7. Provide a complete set of upper computer software and open source upper computer source code. Https://github.com/ClimbSnail/HoloCubic_AIO_Tool 
 
+This 14-second GIF was rendered offscreen by the latest AIO firmware. Fish chase each other and swim through gaps in the blue-lit reef. A clownfish carries a food pellet to its anemone.
+
+![Fish interacting around the blue-lit reef in AIO](Docs/media/reef-interactions.gif)
+
 This 30-second demo shows the realistic reef, crabs climbing the rocks, the fish picker, and feeding in the pixel aquarium. It captures the AIO firmware running offscreen with simulated gestures.
 
 https://github.com/user-attachments/assets/d80bdcfe-1896-46d4-8248-6e3e5755dff3

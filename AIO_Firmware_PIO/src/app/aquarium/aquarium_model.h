@@ -17,6 +17,16 @@ constexpr unsigned habitat_count = seaweed_count + coral_count;
 constexpr unsigned torch_coral_index = seaweed_count + soft_coral_count;
 constexpr int seaweed_segment_height = 4;
 
+struct ReefOpening
+{
+    int x, y, half_width, half_height;
+};
+
+constexpr ReefOpening reef_openings[2] = {{124, 196, 17, 8}, {175, 188, 18, 9}};
+constexpr int anemone_x = 207;
+constexpr int anemone_y = 207;
+constexpr float anemone_feed_duration_seconds = 1.8f;
+
 enum class Species : uint8_t
 {
     // Append new species so existing save IDs keep their meaning.
@@ -68,6 +78,23 @@ enum class FishLife : uint8_t
     Dying
 };
 
+enum class FishLayer : uint8_t { OpenWater, BehindReef, BehindCoral };
+
+enum class FishActivity : uint8_t
+{
+    Cruise,
+    Rest,
+    Sprint,
+    VisitCoral,
+    VisitAnemone,
+    PassReef,
+    PlayChase,
+    PlayLead,
+    PlayHide,
+    Dart,
+    Hide
+};
+
 constexpr float death_animation_seconds = 3.0f;
 
 struct Fish
@@ -86,12 +113,20 @@ struct Fish
     float fullness;
     float starvation_seconds;
     float turn_hold_seconds;
+    float activity_seconds;
+    float startle_cooldown;
     Species species;
     FishLife life;
+    FishLayer layer;
+    FishActivity activity;
+    uint8_t activity_step;
+    uint8_t playmate_index;
     uint8_t meals_since_breeding;
     bool faces_right;
     bool steering_right; // Intended direction lets the turn begin while the fish slows down.
     bool was_foraging;
+    bool route_right;
+    bool carrying_food;
 
     float sizeFraction() const;
     int pixelWidth() const;
@@ -104,6 +139,7 @@ struct Food
     float x;
     float y;
     float remaining_seconds; // Counts down after the pellet reaches the bottom.
+    bool anemone_offer;
 };
 
 enum class HabitatSpecies : uint8_t
@@ -246,12 +282,17 @@ public:
     Food food[food_capacity];
     HabitatPatch habitat[habitat_count];
     BottomDweller bottom_dwellers[bottom_dweller_count];
+    float anemone_feed_seconds;
 
 private:
     uint32_t random_state;
     float recruitment_seconds;
     float randomBetween(float minimum, float maximum);
     void chooseCruiseDestination(Fish &fish);
+    void resumeCruise(Fish &fish);
+    void chooseActivity(Fish &fish);
+    void swimNormally(Fish &fish, float seconds);
+    bool startle(Fish &prey, const Fish &hunter);
     void clear(uint32_t seed);
     void startBottomDweller(unsigned index, float age_seconds);
     void updateBottomDwellers(float seconds, const bool *claimed);
